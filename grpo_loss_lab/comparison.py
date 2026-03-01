@@ -6,6 +6,7 @@ aggregate the results for easy analysis and visualization.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -58,6 +59,7 @@ def compare_variants(
     rewards: np.ndarray,
     *,
     variants: Optional[Sequence[str]] = None,
+    mask: Optional[np.ndarray] = None,
     clip_eps: float = 0.2,
     kl_coeff: float = 0.0,
     beta: float = 1.0,
@@ -76,6 +78,10 @@ def compare_variants(
     variants : sequence of str, optional
         Which variants to compare.  Defaults to all registered variants
         that are compatible with the input shape.
+    mask : (batch, group, seq_len) array, optional
+        Token-level mask for 3D inputs (1=valid, 0=pad).  Used for
+        token/sequence-level variants and for masked aggregation when
+        converting 3D log_ratios to 2D for other variants.
     clip_eps : float
         Default clipping epsilon.
     kl_coeff : float
@@ -97,6 +103,7 @@ def compare_variants(
     extra_kwargs = extra_kwargs or {}
 
     is_3d = log_ratios.ndim == 3
+    user_requested_variants = variants is not None
 
     if variants is None:
         if is_3d:
@@ -108,14 +115,20 @@ def compare_variants(
                 if v not in ("token_level", "sequence_level")
             ]
 
-    # For 2D-only variants with 3D input, aggregate log_ratios to 2D
-    # by summing over the token dimension (equivalent to sequence-level ratio)
+    # For 2D-only variants with 3D input, aggregate log_ratios to 2D.
+    # When a mask is provided, apply it before summing so that padding
+    # tokens do not inflate the sequence-level log-ratio.
     if is_3d:
-        log_ratios_2d = np.sum(log_ratios, axis=-1)
+        if mask is not None:
+            mask_arr = _validate_array(mask, "compare_variants:mask")
+            log_ratios_2d = np.sum(log_ratios * mask_arr, axis=-1)
+        else:
+            log_ratios_2d = np.sum(log_ratios, axis=-1)
     else:
         log_ratios_2d = log_ratios
 
     results: Dict[str, LossResult] = {}
+    skipped: list[str] = []
 
     for name in variants:
         if name not in LOSS_REGISTRY:
@@ -152,12 +165,15 @@ def compare_variants(
             )
         elif name in ("token_level", "sequence_level"):
             if not is_3d:
-                continue  # Skip incompatible variants silently
+                skipped.append(name)
+                continue
             kwargs.update(
                 clip_eps=clip_eps,
                 kl_coeff=kl_coeff,
                 advantage_method=advantage_method,
             )
+            if mask is not None:
+                kwargs["mask"] = mask
         elif name == "gspo":
             kwargs.update(beta=beta, advantage_method=advantage_method)
         elif name == "cispo":
@@ -167,6 +183,14 @@ def compare_variants(
         kwargs.update(extra_kwargs.get(name, {}))
 
         results[name] = fn(lr, rewards, **kwargs)
+
+    # Warn when user explicitly requested variants that were skipped
+    if skipped and user_requested_variants:
+        warnings.warn(
+            f"Skipped variants incompatible with 2D input: {skipped}. "
+            f"Provide 3D log_ratios to include token/sequence-level variants.",
+            stacklevel=2,
+        )
 
     return ComparisonResult(
         results=results,

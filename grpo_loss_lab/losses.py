@@ -378,9 +378,11 @@ def clip_higher_loss(
 
     ratios = _safe_exp(log_ratios)
 
-    # Asymmetric clipping: wider upper bound for positive advantages
+    # Asymmetric clipping: wider upper bound for positive advantages.
+    # The lower bound is always symmetric (1 - clip_eps_lo) regardless of
+    # advantage sign; only the upper bound widens for positive advantages.
     hi_bound = np.where(adv > 0, 1.0 + clip_eps_hi, 1.0 + clip_eps_lo)
-    lo_bound = np.where(adv > 0, 1.0 - clip_eps_lo, 1.0 - clip_eps_lo)
+    lo_bound = 1.0 - clip_eps_lo
 
     clipped = np.clip(ratios, lo_bound, hi_bound)
     surr1 = ratios * adv
@@ -751,7 +753,8 @@ def cispo_loss(
     beta : float
         Contrastive temperature.
     margin : float
-        Margin added to winner scores for harder contrastive learning.
+        Margin added to winner scores.  Larger margin boosts winner
+        scores, making the contrastive objective easier to satisfy.
     advantage_method : str
         Not used directly by CISPO (included for API consistency).
     advantages : array, optional

@@ -166,9 +166,12 @@ class TestClipHigher:
         log_ratios, rewards = basic_inputs
         result_sym = grpo_loss(log_ratios, rewards, clip_eps=0.2)
         result_asym = clip_higher_loss(log_ratios, rewards, clip_eps_lo=0.2, clip_eps_hi=0.4)
-        # Should produce different results due to asymmetry
-        # (unless all advantages happen to be negative)
         assert np.isfinite(result_asym.loss)
+        # With the seed-42 fixture, advantages have both signs, so the
+        # asymmetric upper bound (0.4 vs 0.2) must produce a different loss
+        assert result_sym.loss != result_asym.loss, (
+            "Asymmetric clipping should differ from symmetric for mixed-sign advantages"
+        )
 
     def test_symmetric_matches_vanilla(self, basic_inputs):
         """When eps_lo == eps_hi, should match vanilla."""
@@ -211,9 +214,12 @@ class TestTokenLevel:
         log_ratios, rewards, mask = token_inputs
         result_masked = token_level_loss(log_ratios, rewards, mask=mask)
         result_full = token_level_loss(log_ratios, rewards)
-        # Different masking should produce different losses
         assert np.isfinite(result_masked.loss)
         assert np.isfinite(result_full.loss)
+        # Masking out the last 3 tokens should produce a different loss
+        assert result_masked.loss != result_full.loss, (
+            "Partial masking should produce a different loss than full sequence"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -246,8 +252,12 @@ class TestNoStd:
         log_ratios, rewards = basic_inputs
         result_vanilla = grpo_loss(log_ratios, rewards)
         result_nostd = no_std_loss(log_ratios, rewards)
-        # Should typically differ unless rewards have unit variance
         assert np.isfinite(result_nostd.loss)
+        # With seed-42 rewards, std != 1, so no_std (mean-only) differs from
+        # vanilla (mean + std normalization).
+        assert result_vanilla.loss != result_nostd.loss, (
+            "no_std should differ from vanilla when reward std != 1"
+        )
 
     def test_metadata_method(self, basic_inputs):
         log_ratios, rewards = basic_inputs
@@ -328,11 +338,14 @@ class TestCISPO:
         assert r1.loss != r2.loss
 
     def test_all_same_rewards(self):
-        """When all rewards are equal, contrastive loss is degenerate."""
-        log_ratios = np.random.default_rng(0).normal(0, 0.3, (2, 4))
+        """When all rewards are equal, contrastive loss is degenerate (zero)."""
+        rng = np.random.default_rng(42)
+        log_ratios = rng.normal(0, 0.3, (2, 4))
         rewards = np.ones((2, 4))
         result = cispo_loss(log_ratios, rewards, beta=1.0)
         assert np.isfinite(result.loss)
+        # All same rewards → all winners or all losers → zero loss
+        np.testing.assert_allclose(result.loss, 0.0, atol=1e-10)
 
     def test_clear_winner(self):
         """Winner with high log-ratio should have lower loss."""
