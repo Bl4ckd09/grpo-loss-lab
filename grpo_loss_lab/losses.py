@@ -53,6 +53,29 @@ class LossResult:
     variant: str = ""
     """Name of the loss variant that produced this result."""
 
+    def to_dict(self) -> Dict[str, object]:
+        """Serialize to a JSON-compatible dictionary.
+
+        Returns
+        -------
+        dict
+            Contains ``loss``, ``per_sample`` (as nested list),
+            ``metadata``, and ``variant``.
+        """
+        # Convert metadata values: numpy scalars → Python floats
+        clean_meta: Dict[str, object] = {}
+        for k, v in self.metadata.items():
+            if isinstance(v, (np.floating, np.integer)):
+                clean_meta[k] = float(v)
+            else:
+                clean_meta[k] = v
+        return {
+            "loss": self.loss,
+            "per_sample": self.per_sample.tolist(),
+            "metadata": clean_meta,
+            "variant": self.variant,
+        }
+
 
 # ---------------------------------------------------------------------------
 # Input validation helpers
@@ -782,41 +805,51 @@ def cispo_loss(
     # Split into winners and losers by median reward
     median_r = np.median(rewards, axis=-1, keepdims=True)
     is_winner = rewards >= median_r  # (batch, group) boolean
+    is_loser = ~is_winner
 
     # Scaled scores with clamping for numerical stability
     scores = np.clip(beta * log_ratios, -_LOG_RATIO_CLAMP * beta, _LOG_RATIO_CLAMP * beta)
 
-    # Vectorized computation per batch element
-    # We still need per-batch logic due to variable winner/loser splits,
-    # but the inner loops are fully vectorized.
-    batch_losses = np.zeros(batch, dtype=np.float64)
-    for b in range(batch):
-        winner_mask = is_winner[b]
-        loser_mask = ~winner_mask
-        n_winners = int(np.sum(winner_mask))
-        n_losers = int(np.sum(loser_mask))
+    # Fully vectorized InfoNCE computation using masked operations.
+    # For each batch element, we compute:
+    #   L = -mean_over_winners[ s_win + margin - logsumexp(s_win + margin, s_lose_1, ...) ]
+    #
+    # We use -inf masking: scores of non-participating entries are set to
+    # -inf so they contribute zero to logsumexp.
 
-        if n_winners == 0 or n_losers == 0:
-            # Degenerate case: all same reward → zero loss
-            continue
+    n_winners = np.sum(is_winner, axis=-1)  # (batch,)
+    n_losers = np.sum(is_loser, axis=-1)    # (batch,)
+    has_both = (n_winners > 0) & (n_losers > 0)  # (batch,)
 
-        # Winner scores + margin: (n_winners,)
-        winner_scores = scores[b, winner_mask] + margin
-        # Loser scores: (n_losers,)
-        loser_scores = scores[b, loser_mask]
+    # Winner scores with margin added; non-winners get -inf
+    winner_scores = np.where(is_winner, scores + margin, -np.inf)  # (batch, group)
+    # Loser scores; non-losers get -inf
+    loser_scores = np.where(is_loser, scores, -np.inf)  # (batch, group)
 
-        # InfoNCE for all winners at once via broadcasting
-        # winner_scores: (n_winners, 1), loser_scores: (1, n_losers)
-        # all_scores: (n_winners, 1 + n_losers) — each row is [w_score, loser_scores]
-        all_scores = np.concatenate(
-            [winner_scores[:, np.newaxis],
-             np.broadcast_to(loser_scores[np.newaxis, :], (n_winners, n_losers))],
-            axis=1,
-        )
-        # log-sum-exp over columns for each winner
-        log_denom = np.logaddexp.reduce(all_scores, axis=1)  # (n_winners,)
-        per_winner_loss = -(winner_scores - log_denom)
-        batch_losses[b] = float(np.mean(per_winner_loss))
+    # For each winner i, compute logsumexp over [s_win_i + margin, all loser scores].
+    # Expand for broadcasting: winner (batch, group, 1) vs losers (batch, 1, group)
+    # Pairwise matrix: (batch, group_as_winner, group_as_loser)
+    loser_expanded = loser_scores[:, np.newaxis, :]  # (batch, 1, group)
+
+    # For each winner position, the logsumexp denominator is:
+    #   logsumexp(winner_score_i, loser_score_1, ..., loser_score_k)
+    # We compute logsumexp of losers first, then combine with winner score.
+    loser_lse = np.logaddexp.reduce(loser_expanded, axis=-1)  # (batch, 1)
+    loser_lse = np.broadcast_to(loser_lse, (batch, group))    # (batch, group)
+
+    # Full denominator: logsumexp(winner_i, loser_lse)
+    log_denom = np.logaddexp(winner_scores, loser_lse)  # (batch, group)
+
+    # Per-element InfoNCE loss: -(s_win + margin - log_denom), only for winners
+    per_element_loss = -(winner_scores - log_denom)  # (batch, group)
+
+    # Mask out non-winners and average over winners per batch
+    per_element_loss = np.where(is_winner, per_element_loss, 0.0)
+    # Safe division: avoid divide-by-zero for degenerate groups
+    safe_n_winners = np.maximum(n_winners, 1).astype(np.float64)
+    batch_losses = np.sum(per_element_loss, axis=-1) / safe_n_winners  # (batch,)
+    # Zero out degenerate batches (all winners or all losers)
+    batch_losses = np.where(has_both, batch_losses, 0.0)
 
     per_sample = np.broadcast_to(batch_losses[:, np.newaxis], (batch, group)).copy()
 

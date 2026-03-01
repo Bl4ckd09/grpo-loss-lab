@@ -6,13 +6,18 @@ plots or embed them in dashboards.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 
-from grpo_loss_lab.comparison import ComparisonResult, compare_variants, sweep_parameter
+from grpo_loss_lab.comparison import (
+    ComparisonResult,
+    GridSweepResult,
+    compare_variants,
+    sweep_parameter,
+)
 from grpo_loss_lab.losses import LOSS_REGISTRY, LossResult
 
 
@@ -326,3 +331,116 @@ def plot_parameter_sweep(
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
     return fig, ax
+
+
+# ---------------------------------------------------------------------------
+# Per-sample loss heatmap
+# ---------------------------------------------------------------------------
+
+def plot_per_sample_heatmap(
+    comparison: ComparisonResult,
+    figsize: Optional[Tuple[float, float]] = None,
+) -> Tuple[matplotlib.figure.Figure, np.ndarray]:
+    """Heatmap of per-sample losses for each variant.
+
+    Creates one subplot per variant, showing the ``(batch, group)``
+    per-sample loss values as a color-coded heatmap.
+
+    Parameters
+    ----------
+    comparison : ComparisonResult
+        Output of :func:`compare_variants`.
+    figsize : (w, h), optional
+        Figure size.  Defaults to ``(4 * n_variants, 4)``.
+
+    Returns
+    -------
+    (fig, axes)
+        Matplotlib figure and array of axes (one per variant).
+    """
+    names = sorted(comparison.results.keys())
+    n = len(names)
+    if figsize is None:
+        figsize = (max(4 * n, 6), 4)
+
+    fig, axes = plt.subplots(1, n, figsize=figsize, squeeze=False)
+    axes = axes[0]  # flatten to 1D
+
+    # Determine global color scale for comparability
+    all_vals = [comparison.results[name].per_sample for name in names]
+    vmin = min(float(v.min()) for v in all_vals)
+    vmax = max(float(v.max()) for v in all_vals)
+
+    for ax, name in zip(axes, names):
+        data = comparison.results[name].per_sample
+        im = ax.imshow(data, aspect="auto", cmap="RdYlBu_r", vmin=vmin, vmax=vmax)
+        ax.set_title(name, fontsize=10)
+        ax.set_xlabel("Group")
+        ax.set_ylabel("Batch")
+
+    fig.colorbar(im, ax=axes.tolist(), label="Per-sample loss", shrink=0.8)
+    fig.suptitle("Per-Sample Loss Heatmap", fontsize=13)
+    fig.subplots_adjust(top=0.88, bottom=0.15)
+    return fig, axes
+
+
+# ---------------------------------------------------------------------------
+# 2D parameter grid sweep heatmap
+# ---------------------------------------------------------------------------
+
+def plot_grid_sweep(
+    grid_result: GridSweepResult,
+    figsize: Optional[Tuple[float, float]] = None,
+) -> Tuple[matplotlib.figure.Figure, np.ndarray]:
+    """Heatmap of a 2D parameter sweep for each variant.
+
+    Creates one subplot per variant, showing loss values across
+    the grid of two swept parameters.
+
+    Parameters
+    ----------
+    grid_result : GridSweepResult
+        Output of :func:`grid_sweep`.
+    figsize : (w, h), optional
+        Figure size.  Defaults to ``(5 * n_variants, 4)``.
+
+    Returns
+    -------
+    (fig, axes)
+        Matplotlib figure and array of axes (one per variant).
+    """
+    names = sorted(grid_result.grids.keys())
+    n = len(names)
+    if figsize is None:
+        figsize = (max(5 * n, 6), 4)
+
+    fig, axes = plt.subplots(1, n, figsize=figsize, squeeze=False)
+    axes = axes[0]
+
+    for ax, name in zip(axes, names):
+        grid = grid_result.grids[name]
+        im = ax.imshow(
+            grid, aspect="auto", cmap="viridis",
+            origin="lower",
+        )
+        # Label axes with parameter values
+        p1 = grid_result.param1_values
+        p2 = grid_result.param2_values
+        # Show a subset of ticks to avoid crowding
+        y_ticks = np.linspace(0, len(p1) - 1, min(len(p1), 6), dtype=int)
+        x_ticks = np.linspace(0, len(p2) - 1, min(len(p2), 6), dtype=int)
+        ax.set_yticks(y_ticks)
+        ax.set_yticklabels([f"{p1[i]:.2f}" for i in y_ticks], fontsize=8)
+        ax.set_xticks(x_ticks)
+        ax.set_xticklabels([f"{p2[i]:.2f}" for i in x_ticks], fontsize=8)
+        ax.set_ylabel(grid_result.param1_name)
+        ax.set_xlabel(grid_result.param2_name)
+        ax.set_title(name, fontsize=10)
+        fig.colorbar(im, ax=ax, shrink=0.8)
+
+    fig.suptitle(
+        f"Grid Sweep: {grid_result.param1_name} vs {grid_result.param2_name}",
+        fontsize=13,
+    )
+    fig.tight_layout()
+    return fig, axes

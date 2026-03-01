@@ -22,13 +22,21 @@ from grpo_loss_lab.losses import (
     LossResult,
     LOSS_REGISTRY,
 )
-from grpo_loss_lab.comparison import compare_variants, sweep_parameter, ComparisonResult
+from grpo_loss_lab.comparison import (
+    compare_variants,
+    sweep_parameter,
+    grid_sweep,
+    ComparisonResult,
+    GridSweepResult,
+)
 from grpo_loss_lab.visualization import (
     plot_loss_landscape,
     plot_gradient_comparison,
     plot_advantage_distributions,
     plot_variant_comparison,
     plot_parameter_sweep,
+    plot_per_sample_heatmap,
+    plot_grid_sweep,
     VARIANT_COLORS,
 )
 
@@ -53,12 +61,16 @@ __all__ = [
     # Comparison
     "compare_variants",
     "sweep_parameter",
+    "grid_sweep",
     "ComparisonResult",
+    "GridSweepResult",
     # Visualization
     "plot_loss_landscape",
     "plot_gradient_comparison",
     "plot_advantage_distributions",
     "plot_variant_comparison",
     "plot_parameter_sweep",
+    "plot_per_sample_heatmap",
+    "plot_grid_sweep",
     "VARIANT_COLORS",
 ]

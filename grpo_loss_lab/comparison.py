@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -52,6 +52,26 @@ class ComparisonResult:
             kl = result.metadata.get("mean_kl", float("nan"))
             lines.append(f"{name:<20s} {result.loss:>12.6f} {adv:>12.6f} {kl:>12.6f}")
         return "\n".join(lines)
+
+    def to_dict(self) -> Dict[str, object]:
+        """Serialize to a JSON-compatible dictionary.
+
+        Returns
+        -------
+        dict
+            Contains ``results`` (each as a serialized LossResult dict)
+            and ``inputs`` (as nested lists).
+        """
+        return {
+            "results": {
+                name: result.to_dict()
+                for name, result in self.results.items()
+            },
+            "inputs": {
+                name: arr.tolist()
+                for name, arr in self.inputs.items()
+            },
+        }
 
 
 def compare_variants(
@@ -243,3 +263,128 @@ def sweep_parameter(
             all_losses.setdefault(name, []).append(lr.loss)
 
     return all_losses
+
+
+@dataclass
+class GridSweepResult:
+    """Results from a 2D parameter grid sweep.
+
+    Attributes
+    ----------
+    param1_name : str
+        Name of the first swept parameter (rows).
+    param2_name : str
+        Name of the second swept parameter (columns).
+    param1_values : list of float
+        Values swept for the first parameter.
+    param2_values : list of float
+        Values swept for the second parameter.
+    grids : dict
+        ``{variant_name: 2D np.ndarray}`` where ``grid[i, j]`` is the
+        loss at ``(param1_values[i], param2_values[j])``.
+    """
+
+    param1_name: str
+    param2_name: str
+    param1_values: List[float]
+    param2_values: List[float]
+    grids: Dict[str, np.ndarray]
+
+    def to_dict(self) -> Dict[str, object]:
+        """Serialize to a JSON-compatible dictionary.
+
+        Returns
+        -------
+        dict
+            Contains ``param1_name``, ``param2_name``, ``param1_values``,
+            ``param2_values``, and ``grids`` (values as nested lists).
+        """
+        return {
+            "param1_name": self.param1_name,
+            "param2_name": self.param2_name,
+            "param1_values": list(self.param1_values),
+            "param2_values": list(self.param2_values),
+            "grids": {name: grid.tolist() for name, grid in self.grids.items()},
+        }
+
+
+def grid_sweep(
+    log_ratios: np.ndarray,
+    rewards: np.ndarray,
+    param1_name: str,
+    param1_values: Sequence[float],
+    param2_name: str,
+    param2_values: Sequence[float],
+    *,
+    variants: Optional[Sequence[str]] = None,
+    base_kwargs: Optional[Dict[str, Any]] = None,
+) -> GridSweepResult:
+    """Sweep two parameters simultaneously and collect a loss grid.
+
+    Creates a 2D grid of loss values for each variant by iterating
+    over all combinations of ``param1_values`` and ``param2_values``.
+
+    Parameters
+    ----------
+    log_ratios : (batch, group) or (batch, group, seq_len) array
+        Log importance ratios.
+    rewards : (batch, group) array
+        Per-response rewards.
+    param1_name : str
+        First parameter to sweep (e.g. ``"clip_eps"``).
+    param1_values : sequence of float
+        Values for the first parameter (rows).
+    param2_name : str
+        Second parameter to sweep (e.g. ``"kl_coeff"``).
+    param2_values : sequence of float
+        Values for the second parameter (columns).
+    variants : sequence of str, optional
+        Which variants to include.
+    base_kwargs : dict, optional
+        Base keyword arguments for :func:`compare_variants`.
+
+    Returns
+    -------
+    GridSweepResult
+        Contains 2D loss grids per variant.
+
+    Raises
+    ------
+    ValueError
+        If ``param1_name == param2_name`` (the two parameters must differ).
+    """
+    if param1_name == param2_name:
+        raise ValueError(
+            f"param1_name and param2_name must be different, "
+            f"got '{param1_name}' for both."
+        )
+
+    base_kwargs = dict(base_kwargs or {})
+    p1_vals = list(param1_values)
+    p2_vals = list(param2_values)
+
+    # Accumulate losses: {variant: [[loss_j for j in p2] for i in p1]}
+    all_losses: Dict[str, List[List[float]]] = {}
+
+    for v1 in p1_vals:
+        row_losses: Dict[str, List[float]] = {}
+        for v2 in p2_vals:
+            kwargs = {**base_kwargs, param1_name: v1, param2_name: v2}
+            result = compare_variants(
+                log_ratios, rewards, variants=variants, **kwargs,
+            )
+            for name, lr in result.results.items():
+                row_losses.setdefault(name, []).append(lr.loss)
+
+        for name, losses in row_losses.items():
+            all_losses.setdefault(name, []).append(losses)
+
+    grids = {name: np.array(rows) for name, rows in all_losses.items()}
+
+    return GridSweepResult(
+        param1_name=param1_name,
+        param2_name=param2_name,
+        param1_values=p1_vals,
+        param2_values=p2_vals,
+        grids=grids,
+    )

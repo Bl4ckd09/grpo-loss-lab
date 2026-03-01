@@ -103,6 +103,33 @@ losses = sweep_parameter(
 # losses["vanilla_grpo"] → [0.01, 0.012, ...]
 ```
 
+### 2D parameter grid sweep
+
+```python
+from grpo_loss_lab import grid_sweep
+
+grid = grid_sweep(
+    log_ratios, rewards,
+    param1_name="clip_eps",
+    param1_values=[0.1, 0.2, 0.3],
+    param2_name="kl_coeff",
+    param2_values=[0.0, 0.05, 0.1],
+    variants=["vanilla_grpo", "no_std"],
+)
+# grid.grids["vanilla_grpo"] → 2D array of shape (3, 3)
+```
+
+### Export results to dict
+
+```python
+# LossResult and ComparisonResult support JSON-compatible export
+result = grpo_loss(log_ratios, rewards)
+data = result.to_dict()  # {"loss": ..., "per_sample": [...], "metadata": {...}, ...}
+
+comparison = compare_variants(log_ratios, rewards)
+data = comparison.to_dict()  # {"results": {...}, "inputs": {...}}
+```
+
 ## Visualization
 
 All plot functions return `(fig, ax)` tuples for further customization.
@@ -114,6 +141,9 @@ from grpo_loss_lab import (
     plot_advantage_distributions,
     plot_variant_comparison,
     plot_parameter_sweep,
+    plot_per_sample_heatmap,
+    plot_grid_sweep,
+    grid_sweep,
 )
 
 # Loss as a function of log-ratio for fixed advantage values
@@ -132,11 +162,19 @@ fig, axes = plot_advantage_distributions(rewards)
 result = compare_variants(log_ratios, rewards)
 fig, ax = plot_variant_comparison(result)
 
+# Per-sample loss heatmap
+fig, axes = plot_per_sample_heatmap(result)
+
 # Parameter sweep visualization
 fig, ax = plot_parameter_sweep(
     log_ratios, rewards,
     "clip_eps", [0.05, 0.1, 0.15, 0.2, 0.25, 0.3],
 )
+
+# 2D parameter grid sweep heatmap
+grid = grid_sweep(log_ratios, rewards, "clip_eps", [0.1, 0.2, 0.3],
+                  "kl_coeff", [0.0, 0.05, 0.1])
+fig, axes = plot_grid_sweep(grid)
 ```
 
 ## Interactive Dashboard
