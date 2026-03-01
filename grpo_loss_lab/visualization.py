@@ -15,6 +15,7 @@ import numpy as np
 from grpo_loss_lab.comparison import (
     ComparisonResult,
     GridSweepResult,
+    SensitivityResult,
     compare_variants,
     sweep_parameter,
 )
@@ -35,6 +36,8 @@ VARIANT_COLORS: Dict[str, str] = {
     "gmpo": "#e377c2",
     "cispo": "#7f7f7f",
     "dapo": "#bcbd22",
+    "dr_grpo": "#17becf",
+    "rebel": "#aec7e8",
 }
 
 
@@ -139,6 +142,8 @@ def _compute_landscape_curve(
         result = fn(lr, rewards_custom, beta=1.0)
     elif variant in ("clip_higher", "dapo"):
         result = fn(lr, rewards, advantages=adv, clip_eps_lo=clip_eps, clip_eps_hi=clip_eps * 1.4)
+    elif variant == "rebel":
+        result = fn(lr, rewards, advantages=adv, beta=1.0)
     else:
         result = fn(lr, rewards, advantages=adv, clip_eps=clip_eps)
 
@@ -188,6 +193,8 @@ def plot_gradient_comparison(
         elif name in ("clip_higher", "dapo"):
             kwargs["clip_eps_lo"] = clip_eps
             kwargs["clip_eps_hi"] = clip_eps * 1.4
+        elif name == "rebel":
+            kwargs["beta"] = 1.0
         else:
             kwargs["clip_eps"] = clip_eps
 
@@ -445,3 +452,61 @@ def plot_grid_sweep(
     )
     fig.tight_layout()
     return fig, axes
+
+
+# ---------------------------------------------------------------------------
+# Sensitivity analysis heatmap
+# ---------------------------------------------------------------------------
+
+def plot_sensitivity(
+    sensitivity: SensitivityResult,
+    figsize: Optional[Tuple[float, float]] = None,
+) -> Tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]:
+    """Heatmap of parameter sensitivities across variants.
+
+    Rows are variants, columns are parameters.  Cell values show the
+    numerical derivative of loss with respect to that parameter.
+
+    Parameters
+    ----------
+    sensitivity : SensitivityResult
+        Output of :func:`~grpo_loss_lab.comparison.sensitivity_analysis`.
+    figsize : (w, h), optional
+        Figure size.
+
+    Returns
+    -------
+    (fig, ax)
+    """
+    variants = sorted(sensitivity.sensitivities.keys())
+    params = sensitivity.param_names
+
+    if figsize is None:
+        figsize = (max(3 * len(params), 6), max(0.5 * len(variants), 4))
+
+    # Build the matrix
+    matrix = np.zeros((len(variants), len(params)))
+    for i, v in enumerate(variants):
+        for j, p in enumerate(params):
+            matrix[i, j] = sensitivity.sensitivities[v].get(p, 0.0)
+
+    fig, ax = plt.subplots(figsize=figsize)
+    im = ax.imshow(matrix, aspect="auto", cmap="RdBu_r")
+
+    ax.set_xticks(range(len(params)))
+    ax.set_xticklabels([f"d/d({p})" for p in params], fontsize=9, rotation=30, ha="right")
+    ax.set_yticks(range(len(variants)))
+    ax.set_yticklabels(variants, fontsize=9)
+
+    # Annotate cells
+    for i in range(len(variants)):
+        for j in range(len(params)):
+            val = matrix[i, j]
+            color = "white" if abs(val) > (matrix.max() - matrix.min()) * 0.4 else "black"
+            ax.text(j, i, f"{val:.4f}", ha="center", va="center",
+                    fontsize=8, color=color)
+
+    fig.colorbar(im, ax=ax, label="Sensitivity (dL/dp)", shrink=0.8)
+    ax.set_title("Parameter Sensitivity Analysis", fontsize=13)
+    fig.tight_layout()
+    return fig, ax

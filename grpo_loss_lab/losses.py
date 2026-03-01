@@ -988,6 +988,200 @@ def cispo_loss(
     )
 
 
+def dr_grpo_loss(
+    log_ratios: np.ndarray,
+    rewards: np.ndarray,
+    *,
+    clip_eps: float = 0.2,
+    kl_coeff: float = 0.1,
+    kl_target: float = 0.01,
+    kl_horizon: float = 2.0,
+    advantage_method: str = "vanilla",
+    advantages: Optional[np.ndarray] = None,
+    eps: float = 1e-8,
+) -> LossResult:
+    """Dynamic Regularized GRPO (Dr. GRPO).
+
+    Like vanilla GRPO, but the KL penalty coefficient is *adaptive*: it
+    increases when the actual KL divergence exceeds a target and decreases
+    when the KL is below target. This creates a soft trust-region that
+    automatically balances exploration and exploitation.
+
+    The effective KL coefficient is:
+
+        β_eff = β · max(1, KL_actual / KL_target)
+
+    When KL_actual ≤ KL_target, β_eff = β (the base coefficient).
+    When KL_actual > KL_target, the penalty grows proportionally,
+    capped at ``kl_horizon × β`` to prevent runaway penalties.
+
+    Parameters
+    ----------
+    log_ratios : (batch, group) array
+        Log importance ratios.
+    rewards : (batch, group) array
+        Per-response rewards.
+    clip_eps : float
+        Symmetric clipping epsilon.
+    kl_coeff : float
+        Base KL penalty coefficient β.
+    kl_target : float
+        Target KL divergence.  When the actual KL exceeds this, the
+        effective coefficient scales up.
+    kl_horizon : float
+        Maximum multiplier for the KL coefficient (caps at
+        ``kl_horizon × kl_coeff``).
+    advantage_method : str
+        Advantage normalization method.
+    advantages : array, optional
+        Pre-computed advantages.
+    eps : float
+        Numerical stability constant.
+
+    Returns
+    -------
+    LossResult
+        Contains metadata with ``kl_coeff_effective`` showing the
+        dynamically adjusted coefficient.
+
+    Raises
+    ------
+    ValueError
+        If inputs have wrong shape or kl_target <= 0.
+    """
+    if kl_target <= 0:
+        raise ValueError(
+            f"dr_grpo_loss: kl_target must be > 0, got {kl_target}"
+        )
+    if kl_horizon < 1.0:
+        raise ValueError(
+            f"dr_grpo_loss: kl_horizon must be >= 1.0, got {kl_horizon}"
+        )
+
+    log_ratios = _validate_array(log_ratios, "dr_grpo_loss:log_ratios")
+    rewards = _validate_array(rewards, "dr_grpo_loss:rewards")
+    _validate_2d_inputs(log_ratios, rewards, "dr_grpo_loss")
+
+    if advantages is None:
+        adv = compute_advantages(rewards, method=advantage_method, eps=eps).advantages
+    else:
+        adv = _validate_array(advantages, "dr_grpo_loss:advantages")
+
+    # Compute actual KL divergence
+    kl = _approx_kl(log_ratios)
+    mean_kl = float(np.mean(kl))
+
+    # Adaptive coefficient: scale up when KL exceeds target
+    kl_multiplier = max(1.0, mean_kl / (kl_target + eps))
+    kl_multiplier = min(kl_multiplier, kl_horizon)
+    kl_coeff_eff = kl_coeff * kl_multiplier
+
+    # Clipped surrogate
+    per_sample = _ppo_clip_objective(log_ratios, adv, clip_eps, clip_eps)
+
+    # Apply adaptive KL penalty
+    if kl_coeff_eff > 0:
+        per_sample = per_sample + kl_coeff_eff * kl
+
+    clipped_frac = float(
+        np.mean(np.abs(_safe_exp(log_ratios) - 1.0) > clip_eps)
+    )
+
+    return LossResult(
+        loss=float(np.mean(per_sample)),
+        per_sample=per_sample,
+        metadata={
+            "clipped_fraction": clipped_frac,
+            "mean_kl": mean_kl,
+            "kl_coeff_effective": kl_coeff_eff,
+            "kl_multiplier": kl_multiplier,
+            "kl_target": kl_target,
+            "mean_advantage": float(np.mean(adv)),
+        },
+        variant="dr_grpo",
+    )
+
+
+def rebel_loss(
+    log_ratios: np.ndarray,
+    rewards: np.ndarray,
+    *,
+    beta: float = 1.0,
+    advantage_method: str = "vanilla",
+    advantages: Optional[np.ndarray] = None,
+    eps: float = 1e-8,
+) -> LossResult:
+    """Regret-based loss (REBEL-style).
+
+    REBEL (Regret-Bounded Exploration for Language models) reformulates
+    the policy optimization as regret minimization. Instead of using
+    clipped surrogate objectives, REBEL minimizes the squared difference
+    between the log-ratio and the scaled advantage:
+
+    L = E[ (log_ratio - A / β)² ]
+
+    This formulation naturally regularizes: the policy is pulled toward
+    log-ratios that are proportional to the advantage, with β controlling
+    the trade-off. Larger β → smaller target log-ratios → more conservative.
+
+    Parameters
+    ----------
+    log_ratios : (batch, group) array
+        Log importance ratios.
+    rewards : (batch, group) array
+        Per-response rewards.
+    beta : float
+        Temperature controlling the target policy shift magnitude.
+        Higher β → more conservative updates.
+    advantage_method : str
+        Advantage normalization method.
+    advantages : array, optional
+        Pre-computed advantages.
+    eps : float
+        Numerical stability constant.
+
+    Returns
+    -------
+    LossResult
+
+    Raises
+    ------
+    ValueError
+        If inputs have wrong shape or beta <= 0.
+    """
+    if beta <= 0:
+        raise ValueError(
+            f"rebel_loss: beta must be > 0, got {beta}"
+        )
+
+    log_ratios = _validate_array(log_ratios, "rebel_loss:log_ratios")
+    rewards = _validate_array(rewards, "rebel_loss:rewards")
+    _validate_2d_inputs(log_ratios, rewards, "rebel_loss")
+
+    if advantages is None:
+        adv = compute_advantages(rewards, method=advantage_method, eps=eps).advantages
+    else:
+        adv = _validate_array(advantages, "rebel_loss:advantages")
+
+    # Target log-ratio: advantage scaled by inverse temperature
+    target = adv / beta
+
+    # Squared error loss: penalizes deviation from the target
+    per_sample = (log_ratios - target) ** 2
+
+    return LossResult(
+        loss=float(np.mean(per_sample)),
+        per_sample=per_sample,
+        metadata={
+            "beta": beta,
+            "mean_target": float(np.mean(target)),
+            "mean_kl": float(np.mean(_approx_kl(log_ratios))),
+            "mean_advantage": float(np.mean(adv)),
+        },
+        variant="rebel",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Internal helper for standard-GRPO-style losses with configurable advantages
 # ---------------------------------------------------------------------------
@@ -1049,4 +1243,6 @@ LOSS_REGISTRY: Dict[str, Callable[..., LossResult]] = {
     "gmpo": gmpo_loss,
     "cispo": cispo_loss,
     "dapo": dapo_loss,
+    "dr_grpo": dr_grpo_loss,
+    "rebel": rebel_loss,
 }

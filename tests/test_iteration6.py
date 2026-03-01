@@ -357,7 +357,7 @@ class TestLossResultToDict:
             if name in ("token_level", "sequence_level"):
                 continue  # need 3D input
             kwargs = {}
-            if name in ("gspo", "cispo"):
+            if name in ("gspo", "cispo", "rebel"):
                 kwargs["beta"] = 1.0
             elif name in ("clip_higher", "dapo"):
                 kwargs["clip_eps_lo"] = 0.2

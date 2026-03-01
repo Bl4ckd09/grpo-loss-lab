@@ -34,6 +34,10 @@ class AdvantageMethod(str, enum.Enum):
     RANK = "rank"
     """Rank-based advantages: normalized ranks in [-1, 1]."""
 
+    RLOO = "rloo"
+    """Leave-one-out baseline: each sample's baseline is the mean of all
+    *other* samples in the group, with optional std normalization."""
+
 
 @dataclass(frozen=True)
 class AdvantageResult:
@@ -150,6 +154,29 @@ def compute_advantages(
         advantages = 2.0 * ranks / (group_size - 1) - 1.0
         baseline = np.zeros(rewards.shape[:-1] + (1,), dtype=rewards.dtype)
         scale = np.ones(rewards.shape[:-1] + (1,), dtype=rewards.dtype)
+
+    elif method == AdvantageMethod.RLOO:
+        # Leave-one-out baseline: for each sample i, the baseline is the
+        # mean of all *other* samples in the group.
+        #
+        # Efficient formula: LOO_mean_i = (sum_all - r_i) / (G - 1)
+        # where G = group_size.
+        group_size = rewards.shape[-1]
+        group_sum = np.sum(rewards, axis=-1, keepdims=True)  # (..., 1)
+        loo_baseline = (group_sum - rewards) / (group_size - 1)  # (..., group)
+
+        # For normalization, use the std of the LOO baselines (which is
+        # proportional to the reward std but with reduced variance).
+        # This gives a meaningful scale without the instability of
+        # full-group std near zero.
+        centered = rewards - loo_baseline
+        scale_val = np.std(centered, axis=-1, keepdims=True) + eps
+        advantages = centered / scale_val
+        baseline = np.squeeze(loo_baseline, axis=-1) if loo_baseline.ndim > rewards.ndim else loo_baseline
+        # baseline shape should be (..., group) for RLOO since each sample
+        # has its own baseline. We store the mean of the LOO baselines.
+        baseline = np.mean(loo_baseline, axis=-1, keepdims=True)
+        scale = scale_val
 
     else:
         raise ValueError(f"Unknown advantage method: {method}")

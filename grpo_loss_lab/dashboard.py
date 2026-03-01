@@ -62,9 +62,10 @@ def _run_dashboard() -> None:
         plot_loss_landscape,
         plot_parameter_sweep,
         plot_per_sample_heatmap,
+        plot_sensitivity,
         plot_variant_comparison,
     )
-    from grpo_loss_lab.comparison import grid_sweep
+    from grpo_loss_lab.comparison import grid_sweep, sensitivity_analysis
 
     st.set_page_config(page_title="GRPO Loss Lab", layout="wide")
     st.title("🔬 GRPO Loss Lab")
@@ -304,6 +305,27 @@ def _run_dashboard() -> None:
             f"Mean seq log-ratio: "
             f"{sl_result.metadata['mean_seq_log_ratio']:.4f}"
         )
+
+    # ---- Sensitivity analysis ----
+    st.header("📏 Parameter Sensitivity")
+    st.markdown(
+        "Numerical derivatives of loss with respect to each parameter. "
+        "Higher absolute values indicate greater sensitivity."
+    )
+    sens_variants = [v for v in selected_variants if v not in ("token_level", "sequence_level")]
+    if sens_variants:
+        sens_result = sensitivity_analysis(
+            log_ratios, rewards,
+            params={"clip_eps": clip_eps, "kl_coeff": kl_coeff, "beta": gspo_beta},
+            variants=sens_variants,
+        )
+        fig, _ = plot_sensitivity(sens_result)
+        st.pyplot(fig)
+        plt.close(fig)
+        with st.expander("Sensitivity Details"):
+            st.text(sens_result.summary())
+    else:
+        st.info("No 2D variants selected for sensitivity analysis.")
 
     # ---- Raw data ----
     with st.expander("🔍 Raw Data"):

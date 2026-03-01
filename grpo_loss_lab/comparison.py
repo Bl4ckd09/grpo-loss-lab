@@ -1,7 +1,8 @@
 """Side-by-side comparison of GRPO loss variants.
 
 Provides utilities to run multiple loss variants on the same inputs and
-aggregate the results for easy analysis and visualization.
+aggregate the results for easy analysis and visualization, including
+parameter sensitivity analysis.
 """
 
 from __future__ import annotations
@@ -238,6 +239,17 @@ def compare_variants(
                 clip_eps_lo=clip_eps,
                 clip_eps_hi=clip_eps * 1.4,
             )
+        elif name == "dr_grpo":
+            kwargs.update(
+                clip_eps=clip_eps,
+                kl_coeff=max(kl_coeff, 0.1),  # dr_grpo needs nonzero kl_coeff
+                advantage_method=advantage_method,
+            )
+        elif name == "rebel":
+            kwargs.update(
+                beta=beta,
+                advantage_method=advantage_method,
+            )
 
         # Apply per-variant overrides
         kwargs.update(extra_kwargs.get(name, {}))
@@ -451,4 +463,179 @@ def grid_sweep(
         param1_values=p1_vals,
         param2_values=p2_vals,
         grids=grids,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Sensitivity analysis
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SensitivityResult:
+    """Results from parameter sensitivity analysis.
+
+    Attributes
+    ----------
+    sensitivities : dict
+        ``{variant_name: {param_name: float}}`` — the numerical
+        derivative (sensitivity) of loss with respect to each parameter.
+    base_losses : dict
+        ``{variant_name: float}`` — loss at the base parameter values.
+    param_names : list of str
+        Names of the parameters analyzed.
+    delta : float
+        Perturbation size used for finite differences.
+    """
+
+    sensitivities: Dict[str, Dict[str, float]]
+    base_losses: Dict[str, float]
+    param_names: List[str]
+    delta: float
+
+    def ranking(self, param_name: str, *, ascending: bool = True) -> List[Tuple[str, float]]:
+        """Rank variants by sensitivity to a specific parameter.
+
+        Parameters
+        ----------
+        param_name : str
+            Which parameter to rank by.
+        ascending : bool
+            If True, least sensitive first.
+
+        Returns
+        -------
+        list of (variant, sensitivity)
+        """
+        items = [
+            (name, sens[param_name])
+            for name, sens in self.sensitivities.items()
+            if param_name in sens
+        ]
+        items.sort(key=lambda x: abs(x[1]), reverse=not ascending)
+        return items
+
+    def summary(self) -> str:
+        """Human-readable sensitivity summary table."""
+        lines = [
+            f"{'Variant':<20s} {'Base Loss':>12s}"
+            + "".join(f" {'d/d(' + p + ')':>14s}" for p in self.param_names),
+            "-" * (34 + 15 * len(self.param_names)),
+        ]
+        for name in sorted(self.sensitivities.keys()):
+            base = self.base_losses[name]
+            sens = self.sensitivities[name]
+            parts = [f"{name:<20s} {base:>12.6f}"]
+            for p in self.param_names:
+                parts.append(f" {sens.get(p, float('nan')):>14.6f}")
+            lines.append("".join(parts))
+        return "\n".join(lines)
+
+    def to_dict(self) -> Dict[str, object]:
+        """Serialize to a JSON-compatible dictionary."""
+        return {
+            "sensitivities": self.sensitivities,
+            "base_losses": self.base_losses,
+            "param_names": self.param_names,
+            "delta": self.delta,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, object]) -> "SensitivityResult":
+        """Deserialize from a dictionary."""
+        return cls(
+            sensitivities=dict(data["sensitivities"]),
+            base_losses=dict(data["base_losses"]),
+            param_names=list(data["param_names"]),
+            delta=float(data["delta"]),
+        )
+
+
+def sensitivity_analysis(
+    log_ratios: np.ndarray,
+    rewards: np.ndarray,
+    *,
+    params: Optional[Dict[str, float]] = None,
+    variants: Optional[Sequence[str]] = None,
+    delta: float = 0.01,
+    base_kwargs: Optional[Dict[str, Any]] = None,
+) -> SensitivityResult:
+    """Compute parameter sensitivity for each variant.
+
+    For each parameter, computes the numerical derivative of the loss
+    with respect to that parameter using central finite differences:
+
+        sensitivity = (L(p + δ) - L(p - δ)) / (2δ)
+
+    Parameters
+    ----------
+    log_ratios : (batch, group) array
+        Log importance ratios.
+    rewards : (batch, group) array
+        Per-response rewards.
+    params : dict, optional
+        ``{param_name: base_value}`` to analyze.
+        Defaults to ``{"clip_eps": 0.2, "kl_coeff": 0.0, "beta": 1.0}``.
+    variants : sequence of str, optional
+        Which variants to include.
+    delta : float
+        Perturbation size for finite differences.
+    base_kwargs : dict, optional
+        Additional kwargs passed to :func:`compare_variants`.
+
+    Returns
+    -------
+    SensitivityResult
+        Contains per-variant, per-parameter sensitivities.
+    """
+    if params is None:
+        params = {"clip_eps": 0.2, "kl_coeff": 0.0, "beta": 1.0}
+
+    base_kwargs = dict(base_kwargs or {})
+    param_names = list(params.keys())
+
+    # Compute base losses
+    kwargs = {**base_kwargs}
+    kwargs.update(params)
+    base_result = compare_variants(
+        log_ratios, rewards, variants=variants, **kwargs,
+    )
+    base_losses = {name: r.loss for name, r in base_result.results.items()}
+    variant_names = list(base_result.results.keys())
+
+    sensitivities: Dict[str, Dict[str, float]] = {
+        name: {} for name in variant_names
+    }
+
+    for pname, pval in params.items():
+        # Forward perturbation
+        kwargs_plus = {**base_kwargs}
+        kwargs_plus.update(params)
+        kwargs_plus[pname] = pval + delta
+
+        # Backward perturbation
+        kwargs_minus = {**base_kwargs}
+        kwargs_minus.update(params)
+        kwargs_minus[pname] = max(pval - delta, 0.0)  # Prevent negative params
+
+        result_plus = compare_variants(
+            log_ratios, rewards, variants=variants, **kwargs_plus,
+        )
+        result_minus = compare_variants(
+            log_ratios, rewards, variants=variants, **kwargs_minus,
+        )
+
+        actual_delta = (pval + delta) - max(pval - delta, 0.0)
+        if actual_delta == 0:
+            actual_delta = delta  # Fallback
+
+        for name in variant_names:
+            loss_plus = result_plus.results[name].loss
+            loss_minus = result_minus.results[name].loss
+            sensitivities[name][pname] = (loss_plus - loss_minus) / actual_delta
+
+    return SensitivityResult(
+        sensitivities=sensitivities,
+        base_losses=base_losses,
+        param_names=param_names,
+        delta=delta,
     )

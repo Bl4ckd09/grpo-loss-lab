@@ -192,8 +192,8 @@ class TestComparisonEdgeCases:
         log_ratios = rng.normal(0, 0.3, (4, 4))
         rewards = rng.normal(0, 1.0, (4, 4))
         result = compare_variants(log_ratios, rewards)
-        # Should have all 2D variants (7 total, excluding token/sequence)
-        assert len(result.results) == 7
+        # Should have all 2D variants (9 total, excluding token/sequence)
+        assert len(result.results) == 9
 
     def test_sweep_single_value(self):
         rng = np.random.default_rng(42)

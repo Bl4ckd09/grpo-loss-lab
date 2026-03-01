@@ -360,7 +360,7 @@ class TestLossResultFromDict:
                 continue  # these need 3D inputs
             fn = LOSS_REGISTRY[name]
             kwargs = {}
-            if name in ("gspo", "cispo"):
+            if name in ("gspo", "cispo", "rebel"):
                 kwargs["beta"] = 1.0
             elif name in ("clip_higher", "dapo"):
                 kwargs["clip_eps_lo"] = 0.2
@@ -563,7 +563,7 @@ class TestDashboardWithDAPO:
 
     def test_registry_count(self):
         """Registry now has 9 variants (including DAPO)."""
-        assert len(LOSS_REGISTRY) == 9
+        assert len(LOSS_REGISTRY) == 11
         assert "dapo" in LOSS_REGISTRY
 
 
