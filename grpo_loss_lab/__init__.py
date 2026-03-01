@@ -8,6 +8,7 @@ token-level vs sequence-level, GSPO, GMPO, CISPO, and no-std-dev.
 from grpo_loss_lab.advantages import (
     compute_advantages,
     AdvantageMethod,
+    AdvantageResult,
 )
 from grpo_loss_lab.losses import (
     grpo_loss,
@@ -21,12 +22,14 @@ from grpo_loss_lab.losses import (
     LossResult,
     LOSS_REGISTRY,
 )
-from grpo_loss_lab.comparison import compare_variants, ComparisonResult
+from grpo_loss_lab.comparison import compare_variants, sweep_parameter, ComparisonResult
 from grpo_loss_lab.visualization import (
     plot_loss_landscape,
     plot_gradient_comparison,
     plot_advantage_distributions,
     plot_variant_comparison,
+    plot_parameter_sweep,
+    VARIANT_COLORS,
 )
 
 __version__ = "0.1.0"
@@ -35,6 +38,7 @@ __all__ = [
     # Advantages
     "compute_advantages",
     "AdvantageMethod",
+    "AdvantageResult",
     # Loss functions
     "grpo_loss",
     "clip_higher_loss",
@@ -48,10 +52,13 @@ __all__ = [
     "LOSS_REGISTRY",
     # Comparison
     "compare_variants",
+    "sweep_parameter",
     "ComparisonResult",
     # Visualization
     "plot_loss_landscape",
     "plot_gradient_comparison",
     "plot_advantage_distributions",
     "plot_variant_comparison",
+    "plot_parameter_sweep",
+    "VARIANT_COLORS",
 ]
