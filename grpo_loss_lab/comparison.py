@@ -121,6 +121,12 @@ def compare_variants(
     if is_3d:
         if mask is not None:
             mask_arr = _validate_array(mask, "compare_variants:mask")
+            if mask_arr.shape != log_ratios.shape:
+                raise ValueError(
+                    f"mask shape {mask_arr.shape} does not match "
+                    f"log_ratios shape {log_ratios.shape}; "
+                    f"expected (batch, group, seq_len)."
+                )
             log_ratios_2d = np.sum(log_ratios * mask_arr, axis=-1)
         else:
             log_ratios_2d = np.sum(log_ratios, axis=-1)
@@ -173,7 +179,7 @@ def compare_variants(
                 advantage_method=advantage_method,
             )
             if mask is not None:
-                kwargs["mask"] = mask
+                kwargs["mask"] = mask_arr
         elif name == "gspo":
             kwargs.update(beta=beta, advantage_method=advantage_method)
         elif name == "cispo":

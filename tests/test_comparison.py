@@ -128,6 +128,60 @@ class TestCompareVariants:
                 continue  # These don't use kl_coeff directly
             assert r1.results[name].loss >= r0.results[name].loss - 1e-10
 
+    def test_mask_passed_as_validated_array(self, token_inputs):
+        """Mask should be validated (coerced to ndarray) before dispatch."""
+        log_ratios, rewards = token_inputs
+        # Pass mask as a plain Python list – _validate_array will coerce to ndarray
+        mask_list = np.ones_like(log_ratios).tolist()
+        result = compare_variants(
+            log_ratios, rewards,
+            variants=["token_level"],
+            mask=mask_list,
+        )
+        assert "token_level" in result.results
+        assert np.isfinite(result.results["token_level"].loss)
+
+    def test_mask_shape_mismatch_raises(self, token_inputs):
+        """Mask with wrong shape must raise ValueError, not silently broadcast."""
+        log_ratios, rewards = token_inputs
+        # (batch, group, 1) would silently broadcast without the check
+        bad_mask = np.ones((*log_ratios.shape[:2], 1))
+        with pytest.raises(ValueError, match="mask shape.*does not match"):
+            compare_variants(
+                log_ratios, rewards,
+                variants=["token_level"],
+                mask=bad_mask,
+            )
+
+    def test_mask_shape_2d_mismatch_raises(self, token_inputs):
+        """A 2D mask for 3D log_ratios must raise ValueError."""
+        log_ratios, rewards = token_inputs
+        bad_mask = np.ones(log_ratios.shape[:2])
+        with pytest.raises(ValueError, match="mask shape.*does not match"):
+            compare_variants(
+                log_ratios, rewards,
+                variants=["token_level"],
+                mask=bad_mask,
+            )
+
+    def test_skipped_variants_warns_when_user_requested(self, basic_inputs):
+        """Requesting token/sequence-level with 2D input emits a warning."""
+        log_ratios, rewards = basic_inputs  # 2D
+        with pytest.warns(UserWarning, match="Skipped variants"):
+            compare_variants(
+                log_ratios, rewards,
+                variants=["vanilla_grpo", "token_level"],
+            )
+
+    def test_skipped_variants_no_warn_when_auto(self, basic_inputs):
+        """Auto-selected variants (None) should not warn on skipped."""
+        log_ratios, rewards = basic_inputs  # 2D
+        import warnings as _w
+        with _w.catch_warnings():
+            _w.simplefilter("error")
+            # Should not raise – auto selection excludes token/seq level
+            compare_variants(log_ratios, rewards)
+
 
 # ---------------------------------------------------------------------------
 # sweep_parameter
