@@ -2,7 +2,7 @@
 
 Implements, visualizes, and compares all major Group Relative Policy
 Optimization (GRPO) loss variants including vanilla, clip-higher,
-token-level vs sequence-level, GSPO, GMPO, CISPO, and no-std-dev.
+token-level vs sequence-level, GSPO, GMPO, CISPO, DAPO, and no-std-dev.
 """
 
 from grpo_loss_lab.advantages import (
@@ -19,6 +19,7 @@ from grpo_loss_lab.losses import (
     gspo_loss,
     gmpo_loss,
     cispo_loss,
+    dapo_loss,
     LossResult,
     LOSS_REGISTRY,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "gspo_loss",
     "gmpo_loss",
     "cispo_loss",
+    "dapo_loss",
     "LossResult",
     "LOSS_REGISTRY",
     # Comparison

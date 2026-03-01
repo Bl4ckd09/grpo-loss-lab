@@ -58,10 +58,13 @@ def _run_dashboard() -> None:
     from grpo_loss_lab.visualization import (
         plot_advantage_distributions,
         plot_gradient_comparison,
+        plot_grid_sweep,
         plot_loss_landscape,
         plot_parameter_sweep,
+        plot_per_sample_heatmap,
         plot_variant_comparison,
     )
+    from grpo_loss_lab.comparison import grid_sweep
 
     st.set_page_config(page_title="GRPO Loss Lab", layout="wide")
     st.title("🔬 GRPO Loss Lab")
@@ -231,6 +234,36 @@ def _run_dashboard() -> None:
             plt.close(fig)
         else:
             st.info("No GSPO/CISPO variants selected.")
+
+    # ---- Per-sample heatmap ----
+    st.header("🧩 Per-Sample Loss Heatmap")
+    st.markdown(
+        "Visualize per-sample losses across the (batch, group) matrix "
+        "for each variant.  Shared color scale enables direct comparison."
+    )
+    fig, _ = plot_per_sample_heatmap(comparison)
+    st.pyplot(fig)
+    plt.close(fig)
+
+    # ---- Grid sweep ----
+    st.header("🗺️ 2D Parameter Grid Sweep")
+    st.markdown(
+        "Explore how two parameters interact.  Each cell shows the loss "
+        "at that (clip ε, KL coefficient) combination."
+    )
+    grid_variants = [v for v in selected_variants if v not in ("gspo", "cispo")]
+    if grid_variants:
+        grid_result = grid_sweep(
+            log_ratios, rewards,
+            "clip_eps", np.linspace(0.05, 0.5, 8).tolist(),
+            "kl_coeff", np.linspace(0.0, 0.5, 8).tolist(),
+            variants=grid_variants,
+        )
+        fig, _ = plot_grid_sweep(grid_result)
+        st.pyplot(fig)
+        plt.close(fig)
+    else:
+        st.info("No clipping-based variants selected for grid sweep.")
 
     # ---- Token-level comparison ----
     st.header("🔤 Token-Level vs Sequence-Level")

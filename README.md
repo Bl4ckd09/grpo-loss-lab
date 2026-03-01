@@ -4,7 +4,7 @@ Interactive Python library and web dashboard for implementing, visualizing, and 
 
 ## Overview
 
-GRPO Loss Lab provides a unified framework for studying the loss functions used in GRPO-style reinforcement learning from human feedback (RLHF). It implements 8 loss variants with consistent APIs, side-by-side comparison utilities, matplotlib visualizations, and an interactive Streamlit dashboard.
+GRPO Loss Lab provides a unified framework for studying the loss functions used in GRPO-style reinforcement learning from human feedback (RLHF). It implements 9 loss variants with consistent APIs, side-by-side comparison utilities, matplotlib visualizations, and an interactive Streamlit dashboard.
 
 ## Supported Loss Variants
 
@@ -18,6 +18,7 @@ GRPO Loss Lab provides a unified framework for studying the loss functions used 
 | **GMPO** | `gmpo_loss` | Group Median Policy Optimization — median baseline with MAD scaling |
 | **GSPO** | `gspo_loss` | Group-Sampled Preference Optimization — pairwise log-sigmoid loss |
 | **CISPO** | `cispo_loss` | Contrastive In-Sample Policy Optimization — InfoNCE-style contrastive loss |
+| **DAPO** | `dapo_loss` | Dynamic Adaptive Policy Optimization — clip-higher + no-std, no KL penalty |
 
 ## Installation
 
@@ -119,15 +120,24 @@ grid = grid_sweep(
 # grid.grids["vanilla_grpo"] → 2D array of shape (3, 3)
 ```
 
-### Export results to dict
+### Export and restore results
 
 ```python
-# LossResult and ComparisonResult support JSON-compatible export
+import json
+
+# LossResult, ComparisonResult, and GridSweepResult support round-trip serialization
 result = grpo_loss(log_ratios, rewards)
 data = result.to_dict()  # {"loss": ..., "per_sample": [...], "metadata": {...}, ...}
+restored = LossResult.from_dict(data)  # Restore from dict
 
+# JSON round-trip
 comparison = compare_variants(log_ratios, rewards)
-data = comparison.to_dict()  # {"results": {...}, "inputs": {...}}
+json_str = json.dumps(comparison.to_dict())
+restored = ComparisonResult.from_dict(json.loads(json_str))
+
+# Grid sweep serialization
+grid = grid_sweep(log_ratios, rewards, "clip_eps", [0.1, 0.2], "kl_coeff", [0.0, 0.1])
+restored_grid = GridSweepResult.from_dict(grid.to_dict())
 ```
 
 ## Visualization
@@ -196,6 +206,8 @@ The dashboard provides:
 - **Gradient comparison** showing numerical gradients across variants
 - **Advantage distributions** histograms for different normalization methods
 - **Parameter sweeps** with tabs for clip ε, KL coefficient, and GSPO/CISPO β
+- **Per-sample loss heatmap** showing (batch, group) loss matrices for each variant
+- **2D parameter grid sweep** heatmap showing clip ε × KL coefficient interaction
 - **Token-level vs sequence-level** comparison with configurable sequence length and padding
 - **Raw data** expander for inspecting generated rewards, log-ratios, and advantages
 
@@ -234,6 +246,10 @@ gspo_loss(log_ratios, rewards, beta=1.0)
 
 # Contrastive (CISPO)
 cispo_loss(log_ratios, rewards, beta=1.0, margin=0.0)
+
+# Dynamic Adaptive (DAPO)
+dapo_loss(log_ratios, rewards, clip_eps_lo=0.2, clip_eps_hi=0.28,
+          advantage_method="no_std")
 ```
 
 ### Advantage Methods

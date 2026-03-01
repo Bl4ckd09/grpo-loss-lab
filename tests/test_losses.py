@@ -365,7 +365,7 @@ class TestRegistry:
     def test_all_variants_registered(self):
         expected = {
             "vanilla_grpo", "clip_higher", "token_level", "sequence_level",
-            "no_std", "gspo", "gmpo", "cispo",
+            "no_std", "gspo", "gmpo", "cispo", "dapo",
         }
         assert set(LOSS_REGISTRY.keys()) == expected
 

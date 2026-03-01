@@ -34,6 +34,7 @@ VARIANT_COLORS: Dict[str, str] = {
     "gspo": "#8c564b",
     "gmpo": "#e377c2",
     "cispo": "#7f7f7f",
+    "dapo": "#bcbd22",
 }
 
 
@@ -136,7 +137,7 @@ def _compute_landscape_curve(
             axis=-1,
         )
         result = fn(lr, rewards_custom, beta=1.0)
-    elif variant == "clip_higher":
+    elif variant in ("clip_higher", "dapo"):
         result = fn(lr, rewards, advantages=adv, clip_eps_lo=clip_eps, clip_eps_hi=clip_eps * 1.4)
     else:
         result = fn(lr, rewards, advantages=adv, clip_eps=clip_eps)
@@ -184,7 +185,7 @@ def plot_gradient_comparison(
         kwargs: Dict[str, Any] = {}
         if name in ("gspo", "cispo"):
             kwargs["beta"] = 1.0
-        elif name == "clip_higher":
+        elif name in ("clip_higher", "dapo"):
             kwargs["clip_eps_lo"] = clip_eps
             kwargs["clip_eps_hi"] = clip_eps * 1.4
         else:

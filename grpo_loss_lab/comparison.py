@@ -73,6 +73,35 @@ class ComparisonResult:
             },
         }
 
+    @classmethod
+    def from_dict(cls, data: Dict[str, object]) -> "ComparisonResult":
+        """Deserialize from a dictionary (inverse of :meth:`to_dict`).
+
+        Parameters
+        ----------
+        data : dict
+            Dictionary with ``results`` and ``inputs`` keys as produced
+            by :meth:`to_dict`.
+
+        Returns
+        -------
+        ComparisonResult
+
+        Raises
+        ------
+        KeyError
+            If required keys are missing.
+        """
+        results = {
+            name: LossResult.from_dict(result_dict)
+            for name, result_dict in data["results"].items()
+        }
+        inputs = {
+            name: np.asarray(arr, dtype=np.float64)
+            for name, arr in data["inputs"].items()
+        }
+        return cls(results=results, inputs=inputs)
+
 
 def compare_variants(
     log_ratios: np.ndarray,
@@ -204,6 +233,11 @@ def compare_variants(
             kwargs.update(beta=beta, advantage_method=advantage_method)
         elif name == "cispo":
             kwargs.update(beta=beta, advantage_method=advantage_method)
+        elif name == "dapo":
+            kwargs.update(
+                clip_eps_lo=clip_eps,
+                clip_eps_hi=clip_eps * 1.4,
+            )
 
         # Apply per-variant overrides
         kwargs.update(extra_kwargs.get(name, {}))
@@ -306,6 +340,36 @@ class GridSweepResult:
             "param2_values": list(self.param2_values),
             "grids": {name: grid.tolist() for name, grid in self.grids.items()},
         }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, object]) -> "GridSweepResult":
+        """Deserialize from a dictionary (inverse of :meth:`to_dict`).
+
+        Parameters
+        ----------
+        data : dict
+            Dictionary as produced by :meth:`to_dict`.
+
+        Returns
+        -------
+        GridSweepResult
+
+        Raises
+        ------
+        KeyError
+            If required keys are missing.
+        """
+        grids = {
+            name: np.asarray(grid, dtype=np.float64)
+            for name, grid in data["grids"].items()
+        }
+        return cls(
+            param1_name=str(data["param1_name"]),
+            param2_name=str(data["param2_name"]),
+            param1_values=list(data["param1_values"]),
+            param2_values=list(data["param2_values"]),
+            grids=grids,
+        )
 
 
 def grid_sweep(

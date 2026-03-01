@@ -76,6 +76,35 @@ class LossResult:
             "variant": self.variant,
         }
 
+    @classmethod
+    def from_dict(cls, data: Dict[str, object]) -> "LossResult":
+        """Deserialize from a dictionary (inverse of :meth:`to_dict`).
+
+        Parameters
+        ----------
+        data : dict
+            Dictionary with keys ``loss``, ``per_sample``, ``metadata``,
+            and ``variant``.
+
+        Returns
+        -------
+        LossResult
+
+        Raises
+        ------
+        KeyError
+            If required keys are missing.
+        TypeError
+            If ``per_sample`` cannot be converted to a numpy array.
+        """
+        per_sample = np.asarray(data["per_sample"], dtype=np.float64)
+        return cls(
+            loss=float(data["loss"]),
+            per_sample=per_sample,
+            metadata=dict(data.get("metadata", {})),
+            variant=str(data.get("variant", "")),
+        )
+
 
 # ---------------------------------------------------------------------------
 # Input validation helpers
@@ -748,6 +777,100 @@ def gmpo_loss(
     )
 
 
+def dapo_loss(
+    log_ratios: np.ndarray,
+    rewards: np.ndarray,
+    *,
+    clip_eps_lo: float = 0.2,
+    clip_eps_hi: float = 0.28,
+    advantage_method: str = "no_std",
+    advantages: Optional[np.ndarray] = None,
+    eps: float = 1e-8,
+) -> LossResult:
+    """Dynamic Adaptive Policy Optimization (DAPO).
+
+    DAPO combines several modifications to vanilla GRPO:
+
+    1. **No KL penalty**: Removes the KL regularization entirely.
+    2. **Clip-higher**: Uses asymmetric clipping (wider upper bound for
+       positive advantages) to encourage exploration.
+    3. **No-std advantages**: Uses ``(r - mean)`` without std normalization
+       to avoid instability with low-variance reward groups.
+    4. **Dynamic sampling**: In practice, DAPO dynamically adjusts the
+       group composition; here we implement the loss formulation.
+
+    L = -E[min(ρ·A, clip(ρ, 1-ε_lo, 1+ε_hi)·A)]
+    where A = r - mean(r) (no std normalization).
+
+    Parameters
+    ----------
+    log_ratios : (batch, group) array
+        Log importance ratios.
+    rewards : (batch, group) array
+        Per-response rewards.
+    clip_eps_lo : float
+        Lower clipping bound.
+    clip_eps_hi : float
+        Upper clipping bound (wider for positive advantages).
+    advantage_method : str
+        Advantage normalization method.  Defaults to ``"no_std"`` per
+        the DAPO formulation.
+    advantages : array, optional
+        Pre-computed advantages.
+    eps : float
+        Numerical stability constant.
+
+    Returns
+    -------
+    LossResult
+
+    Raises
+    ------
+    ValueError
+        If inputs have wrong shape.
+    """
+    log_ratios = _validate_array(log_ratios, "dapo_loss:log_ratios")
+    rewards = _validate_array(rewards, "dapo_loss:rewards")
+    _validate_2d_inputs(log_ratios, rewards, "dapo_loss")
+
+    if advantages is None:
+        adv = compute_advantages(rewards, method=advantage_method, eps=eps).advantages
+    else:
+        adv = _validate_array(advantages, "dapo_loss:advantages")
+
+    ratios = _safe_exp(log_ratios)
+
+    # Asymmetric clipping: wider upper bound for positive advantages
+    hi_bound = np.where(adv > 0, 1.0 + clip_eps_hi, 1.0 + clip_eps_lo)
+    lo_bound = 1.0 - clip_eps_lo
+
+    clipped = np.clip(ratios, lo_bound, hi_bound)
+    surr1 = ratios * adv
+    surr2 = clipped * adv
+    per_sample = -np.minimum(surr1, surr2)
+
+    # DAPO: no KL penalty by design
+
+    clipped_frac = float(
+        np.mean(
+            (ratios < lo_bound) | (ratios > np.where(adv > 0, 1.0 + clip_eps_hi, 1.0 + clip_eps_lo))
+        )
+    )
+
+    return LossResult(
+        loss=float(np.mean(per_sample)),
+        per_sample=per_sample,
+        metadata={
+            "clip_eps_lo": clip_eps_lo,
+            "clip_eps_hi": clip_eps_hi,
+            "clipped_fraction": clipped_frac,
+            "advantage_method": advantage_method,
+            "mean_advantage": float(np.mean(adv)),
+        },
+        variant="dapo",
+    )
+
+
 def cispo_loss(
     log_ratios: np.ndarray,
     rewards: np.ndarray,
@@ -925,4 +1048,5 @@ LOSS_REGISTRY: Dict[str, Callable[..., LossResult]] = {
     "gspo": gspo_loss,
     "gmpo": gmpo_loss,
     "cispo": cispo_loss,
+    "dapo": dapo_loss,
 }

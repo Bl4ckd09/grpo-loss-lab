@@ -359,7 +359,7 @@ class TestLossResultToDict:
             kwargs = {}
             if name in ("gspo", "cispo"):
                 kwargs["beta"] = 1.0
-            elif name == "clip_higher":
+            elif name in ("clip_higher", "dapo"):
                 kwargs["clip_eps_lo"] = 0.2
                 kwargs["clip_eps_hi"] = 0.28
             else:
