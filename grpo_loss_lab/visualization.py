@@ -368,6 +368,18 @@ def plot_per_sample_heatmap(
     """
     names = sorted(comparison.results.keys())
     n = len(names)
+
+    if n == 0:
+        # No results — return an empty figure rather than crashing on
+        # zero-size array min/max.
+        if figsize is None:
+            figsize = (6, 4)
+        fig, ax = plt.subplots(figsize=figsize)
+        ax.set_title("Per-Sample Loss Heatmap (no results)")
+        ax.text(0.5, 0.5, "No variants to display",
+                ha="center", va="center", transform=ax.transAxes)
+        return fig, np.array([ax])
+
     if figsize is None:
         figsize = (max(4 * n, 6), 4)
 
@@ -419,6 +431,21 @@ def plot_grid_sweep(
     """
     names = sorted(grid_result.grids.keys())
     n = len(names)
+
+    p1 = grid_result.param1_values
+    p2 = grid_result.param2_values
+
+    # Guard: empty parameter lists or empty grids — return a placeholder
+    # figure instead of crashing on np.linspace(0, -1, ...).
+    if n == 0 or len(p1) == 0 or len(p2) == 0:
+        if figsize is None:
+            figsize = (6, 4)
+        fig, ax = plt.subplots(figsize=figsize)
+        ax.set_title("Grid Sweep (no data)")
+        ax.text(0.5, 0.5, "Empty parameter values or no variants",
+                ha="center", va="center", transform=ax.transAxes)
+        return fig, np.array([ax])
+
     if figsize is None:
         figsize = (max(5 * n, 6), 4)
 
@@ -431,9 +458,6 @@ def plot_grid_sweep(
             grid, aspect="auto", cmap="viridis",
             origin="lower",
         )
-        # Label axes with parameter values
-        p1 = grid_result.param1_values
-        p2 = grid_result.param2_values
         # Show a subset of ticks to avoid crowding
         y_ticks = np.linspace(0, len(p1) - 1, min(len(p1), 6), dtype=int)
         x_ticks = np.linspace(0, len(p2) - 1, min(len(p2), 6), dtype=int)

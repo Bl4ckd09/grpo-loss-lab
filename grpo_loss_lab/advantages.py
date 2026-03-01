@@ -165,16 +165,20 @@ def compute_advantages(
         group_sum = np.sum(rewards, axis=-1, keepdims=True)  # (..., 1)
         loo_baseline = (group_sum - rewards) / (group_size - 1)  # (..., group)
 
-        # For normalization, use the std of the LOO baselines (which is
-        # proportional to the reward std but with reduced variance).
-        # This gives a meaningful scale without the instability of
-        # full-group std near zero.
+        # Center using the per-sample LOO baseline.  Each sample is
+        # compared against the mean of the *other* samples, which gives
+        # centered_i = G/(G-1) * (r_i - mean).  This amplification
+        # relative to vanilla is intentional and represents the reduced
+        # baseline bias of LOO.
         centered = rewards - loo_baseline
-        scale_val = np.std(centered, axis=-1, keepdims=True) + eps
+
+        # Normalize by the std of the *original rewards* (not the
+        # centered values).  Using std(centered) would cancel the
+        # G/(G-1) factor and collapse RLOO back to vanilla.
+        scale_val = np.std(rewards, axis=-1, keepdims=True) + eps
         advantages = centered / scale_val
-        baseline = np.squeeze(loo_baseline, axis=-1) if loo_baseline.ndim > rewards.ndim else loo_baseline
-        # baseline shape should be (..., group) for RLOO since each sample
-        # has its own baseline. We store the mean of the LOO baselines.
+
+        # Store the mean of the LOO baselines as a summary.
         baseline = np.mean(loo_baseline, axis=-1, keepdims=True)
         scale = scale_val
 

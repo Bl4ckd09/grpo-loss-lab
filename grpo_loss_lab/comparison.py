@@ -612,10 +612,12 @@ def sensitivity_analysis(
         kwargs_plus.update(params)
         kwargs_plus[pname] = pval + delta
 
-        # Backward perturbation
+        # Backward perturbation — no artificial lower bound; parameters
+        # may legitimately be negative (e.g. kl_coeff offsets).  Using the
+        # true symmetric perturbation keeps the central-difference unbiased.
         kwargs_minus = {**base_kwargs}
         kwargs_minus.update(params)
-        kwargs_minus[pname] = max(pval - delta, 0.0)  # Prevent negative params
+        kwargs_minus[pname] = pval - delta
 
         result_plus = compare_variants(
             log_ratios, rewards, variants=variants, **kwargs_plus,
@@ -624,14 +626,10 @@ def sensitivity_analysis(
             log_ratios, rewards, variants=variants, **kwargs_minus,
         )
 
-        actual_delta = (pval + delta) - max(pval - delta, 0.0)
-        if actual_delta == 0:
-            actual_delta = delta  # Fallback
-
         for name in variant_names:
             loss_plus = result_plus.results[name].loss
             loss_minus = result_minus.results[name].loss
-            sensitivities[name][pname] = (loss_plus - loss_minus) / actual_delta
+            sensitivities[name][pname] = (loss_plus - loss_minus) / (2.0 * delta)
 
     return SensitivityResult(
         sensitivities=sensitivities,

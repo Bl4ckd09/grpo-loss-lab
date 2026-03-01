@@ -279,7 +279,20 @@ def _ppo_clip_objective(
     """Compute the clipped surrogate objective (per-element).
 
     Returns the *negative* surrogate (minimization target).
+
+    Raises
+    ------
+    ValueError
+        If ``advantages`` and ``log_ratios`` have different shapes.
+        A shape mismatch would cause NumPy to silently broadcast
+        (e.g. (N,) with (N, T)), producing incorrect per-token losses.
     """
+    if advantages.shape != log_ratios.shape:
+        raise ValueError(
+            f"_ppo_clip_objective: advantages shape {advantages.shape} "
+            f"does not match log_ratios shape {log_ratios.shape}. "
+            f"Shapes must be identical to avoid silent broadcasting errors."
+        )
     ratios = _safe_exp(log_ratios)
     clipped = np.clip(ratios, 1.0 - clip_lo, 1.0 + clip_hi)
     surr1 = ratios * advantages
