@@ -24,6 +24,14 @@ import numpy as np
 
 from grpo_loss_lab.advantages import AdvantageMethod, compute_advantages
 
+# Maximum absolute log-ratio to prevent overflow in exp()
+_LOG_RATIO_CLAMP = 20.0
+
+# Maximum total elements allowed in a single array to prevent memory exhaustion.
+# 10M elements ≈ 80 MB at float64 — generous enough for any realistic research
+# workload but prevents accidental or malicious multi-GB allocations.
+_MAX_ARRAY_ELEMENTS = 10_000_000
+
 
 # ---------------------------------------------------------------------------
 # Result container
@@ -47,6 +55,156 @@ class LossResult:
 
 
 # ---------------------------------------------------------------------------
+# Input validation helpers
+# ---------------------------------------------------------------------------
+
+
+def _validate_array(
+    arr: object,
+    name: str,
+    *,
+    max_elements: int = _MAX_ARRAY_ELEMENTS,
+) -> np.ndarray:
+    """Validate and coerce an input array for safe computation.
+
+    Security checks
+    ---------------
+    1. Rejects object-dtype arrays that could carry non-numeric payloads.
+    2. Caps total element count to prevent memory-exhaustion attacks.
+    3. Ensures all values are finite (no NaN / Inf propagation).
+
+    Parameters
+    ----------
+    arr : array-like
+        Input to validate.
+    name : str
+        Human-readable name used in error messages (e.g. ``"log_ratios"``).
+    max_elements : int
+        Upper bound on ``arr.size``.
+
+    Returns
+    -------
+    np.ndarray
+        The validated array cast to ``float64``.
+
+    Raises
+    ------
+    TypeError
+        If *arr* is an object-dtype array or cannot be cast to float64.
+    ValueError
+        If the array exceeds *max_elements* or contains non-finite values.
+    """
+    # Reject object arrays early — they can smuggle arbitrary Python objects
+    # and would bypass numeric-only assumptions in downstream code.
+    if isinstance(arr, np.ndarray) and arr.dtype == object:
+        raise TypeError(
+            f"{name}: object-dtype arrays are not supported. "
+            f"Input must be a numeric array."
+        )
+
+    try:
+        result = np.asarray(arr, dtype=np.float64)
+    except (ValueError, TypeError) as exc:
+        raise TypeError(
+            f"{name}: could not convert input to float64 array. "
+            f"Ensure the input is numeric. Original error: {exc}"
+        ) from exc
+
+    if result.size > max_elements:
+        raise ValueError(
+            f"{name}: array has {result.size:,} elements, "
+            f"exceeding the safety limit of {max_elements:,}. "
+            f"This limit prevents memory exhaustion from unbounded inputs."
+        )
+
+    if not np.all(np.isfinite(result)):
+        n_nan = int(np.sum(np.isnan(result)))
+        n_inf = int(np.sum(np.isinf(result)))
+        raise ValueError(
+            f"{name}: array contains non-finite values "
+            f"({n_nan} NaN, {n_inf} Inf). "
+            f"All inputs must be finite."
+        )
+
+    return result
+
+
+def _validate_2d_inputs(
+    log_ratios: np.ndarray,
+    rewards: np.ndarray,
+    variant_name: str,
+) -> None:
+    """Validate shapes for 2D loss functions.
+
+    Raises
+    ------
+    ValueError
+        If inputs have wrong dimensionality or mismatched shapes.
+    """
+    if log_ratios.ndim != 2:
+        raise ValueError(
+            f"{variant_name} expects 2D log_ratios (batch, group), "
+            f"got shape {log_ratios.shape}"
+        )
+    if rewards.ndim != 2:
+        raise ValueError(
+            f"{variant_name} expects 2D rewards (batch, group), "
+            f"got shape {rewards.shape}"
+        )
+    if log_ratios.shape != rewards.shape:
+        raise ValueError(
+            f"{variant_name}: log_ratios shape {log_ratios.shape} "
+            f"!= rewards shape {rewards.shape}"
+        )
+    if log_ratios.shape[1] < 2:
+        raise ValueError(
+            f"{variant_name}: group size must be >= 2, "
+            f"got {log_ratios.shape[1]}. GRPO requires multiple responses per prompt."
+        )
+
+
+def _validate_3d_inputs(
+    log_ratios: np.ndarray,
+    rewards: np.ndarray,
+    mask: Optional[np.ndarray],
+    variant_name: str,
+) -> None:
+    """Validate shapes for 3D (token-level) loss functions.
+
+    Raises
+    ------
+    ValueError
+        If inputs have wrong dimensionality or mismatched shapes.
+    """
+    if log_ratios.ndim != 3:
+        raise ValueError(
+            f"{variant_name} expects 3D log_ratios (batch, group, seq_len), "
+            f"got shape {log_ratios.shape}"
+        )
+    if rewards.ndim != 2:
+        raise ValueError(
+            f"{variant_name} expects 2D rewards (batch, group), "
+            f"got shape {rewards.shape}"
+        )
+    if log_ratios.shape[:2] != rewards.shape:
+        raise ValueError(
+            f"{variant_name}: log_ratios batch/group {log_ratios.shape[:2]} "
+            f"!= rewards shape {rewards.shape}"
+        )
+    if mask is not None and mask.shape != log_ratios.shape:
+        raise ValueError(
+            f"{variant_name}: mask shape {mask.shape} "
+            f"!= log_ratios shape {log_ratios.shape}"
+        )
+
+
+def _safe_exp(log_ratios: np.ndarray) -> np.ndarray:
+    """Exponentiate log-ratios with clamping to prevent overflow."""
+    clamped = np.clip(log_ratios, -_LOG_RATIO_CLAMP, _LOG_RATIO_CLAMP)
+    return np.exp(clamped)
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
@@ -56,7 +214,7 @@ def _clip_ratio(log_ratios: np.ndarray, clip_eps: float) -> np.ndarray:
     Returns the *clipped surrogate term* (clipped_ratio * advantage is not
     applied here; only the ratio itself is clipped).
     """
-    ratios = np.exp(log_ratios)
+    ratios = _safe_exp(log_ratios)
     return np.clip(ratios, 1.0 - clip_eps, 1.0 + clip_eps)
 
 
@@ -70,7 +228,7 @@ def _ppo_clip_objective(
 
     Returns the *negative* surrogate (minimization target).
     """
-    ratios = np.exp(log_ratios)
+    ratios = _safe_exp(log_ratios)
     clipped = np.clip(ratios, 1.0 - clip_lo, 1.0 + clip_hi)
     surr1 = ratios * advantages
     surr2 = clipped * advantages
@@ -80,7 +238,7 @@ def _ppo_clip_objective(
 
 def _approx_kl(log_ratios: np.ndarray) -> np.ndarray:
     """Approximate KL divergence: KL ≈ (ratio - 1) - log_ratio."""
-    ratios = np.exp(log_ratios)
+    ratios = _safe_exp(log_ratios)
     return ratios - 1.0 - log_ratios
 
 
@@ -119,14 +277,27 @@ def grpo_loss(
         ``advantage_method`` are ignored for advantage computation.
     eps : float
         Numerical stability constant.
+
+    Returns
+    -------
+    LossResult
+        Contains scalar loss, per-sample losses ``(batch, group)``, and
+        metadata with keys ``clipped_fraction``, ``mean_kl``,
+        ``mean_advantage``.
+
+    Raises
+    ------
+    ValueError
+        If inputs have wrong shape or group size < 2.
     """
-    log_ratios = np.asarray(log_ratios, dtype=np.float64)
-    rewards = np.asarray(rewards, dtype=np.float64)
+    log_ratios = _validate_array(log_ratios, "grpo_loss:log_ratios")
+    rewards = _validate_array(rewards, "grpo_loss:rewards")
+    _validate_2d_inputs(log_ratios, rewards, "grpo_loss")
 
     if advantages is None:
         adv = compute_advantages(rewards, method=advantage_method, eps=eps).advantages
     else:
-        adv = np.asarray(advantages, dtype=np.float64)
+        adv = _validate_array(advantages, "grpo_loss:advantages")
 
     per_sample = _ppo_clip_objective(log_ratios, adv, clip_eps, clip_eps)
 
@@ -135,7 +306,7 @@ def grpo_loss(
         per_sample = per_sample + kl_coeff * kl
 
     clipped_frac = float(
-        np.mean(np.abs(np.exp(log_ratios) - 1.0) > clip_eps)
+        np.mean(np.abs(_safe_exp(log_ratios) - 1.0) > clip_eps)
     )
 
     return LossResult(
@@ -169,16 +340,43 @@ def clip_higher_loss(
 
     L = -E[min(ρ·A, clip(ρ, 1-ε_lo, 1+ε_hi)·A)]
     where ε_hi is larger when A > 0.
+
+    Parameters
+    ----------
+    log_ratios : (batch, group) array
+    rewards : (batch, group) array
+    clip_eps_lo : float
+        Lower clipping bound (symmetric for negative advantages).
+    clip_eps_hi : float
+        Upper clipping bound (wider for positive advantages).
+    kl_coeff : float
+        KL penalty coefficient.
+    advantage_method : str
+        Advantage normalization method.
+    advantages : array, optional
+        Pre-computed advantages.
+    eps : float
+        Numerical stability constant.
+
+    Returns
+    -------
+    LossResult
+
+    Raises
+    ------
+    ValueError
+        If inputs have wrong shape.
     """
-    log_ratios = np.asarray(log_ratios, dtype=np.float64)
-    rewards = np.asarray(rewards, dtype=np.float64)
+    log_ratios = _validate_array(log_ratios, "clip_higher_loss:log_ratios")
+    rewards = _validate_array(rewards, "clip_higher_loss:rewards")
+    _validate_2d_inputs(log_ratios, rewards, "clip_higher_loss")
 
     if advantages is None:
         adv = compute_advantages(rewards, method=advantage_method, eps=eps).advantages
     else:
-        adv = np.asarray(advantages, dtype=np.float64)
+        adv = _validate_array(advantages, "clip_higher_loss:advantages")
 
-    ratios = np.exp(log_ratios)
+    ratios = _safe_exp(log_ratios)
 
     # Asymmetric clipping: wider upper bound for positive advantages
     hi_bound = np.where(adv > 0, 1.0 + clip_eps_hi, 1.0 + clip_eps_lo)
@@ -226,33 +424,51 @@ def token_level_loss(
         Per-response rewards.
     mask : (batch, group, seq_len) array, optional
         Token mask (1=valid). If None, all tokens are valid.
-    """
-    log_ratios = np.asarray(log_ratios, dtype=np.float64)
-    rewards = np.asarray(rewards, dtype=np.float64)
+    clip_eps : float
+        Clipping epsilon.
+    kl_coeff : float
+        KL penalty coefficient.
+    advantage_method : str
+        Advantage normalization method.
+    advantages : array, optional
+        Pre-computed advantages.
+    eps : float
+        Numerical stability constant.
 
-    if log_ratios.ndim != 3:
-        raise ValueError(
-            f"token_level_loss expects 3D log_ratios (batch, group, seq_len), "
-            f"got shape {log_ratios.shape}"
-        )
+    Returns
+    -------
+    LossResult
+        ``per_sample`` has shape ``(batch, group)`` — mean loss over valid
+        tokens per response.
+
+    Raises
+    ------
+    ValueError
+        If ``log_ratios`` is not 3D, or mask shape mismatches.
+    """
+    log_ratios = _validate_array(log_ratios, "token_level_loss:log_ratios")
+    rewards = _validate_array(rewards, "token_level_loss:rewards")
+
+    if mask is not None:
+        mask = _validate_array(mask, "token_level_loss:mask")
+
+    _validate_3d_inputs(log_ratios, rewards, mask, "token_level_loss")
 
     batch, group, seq_len = log_ratios.shape
 
     if mask is None:
         mask = np.ones_like(log_ratios)
-    else:
-        mask = np.asarray(mask, dtype=np.float64)
 
     if advantages is None:
         adv = compute_advantages(rewards, method=advantage_method, eps=eps).advantages
     else:
-        adv = np.asarray(advantages, dtype=np.float64)
+        adv = _validate_array(advantages, "token_level_loss:advantages")
 
     # Expand advantages to token level: (batch, group, 1)
     adv_expanded = adv[..., np.newaxis]
 
     # Per-token clipped surrogate
-    ratios = np.exp(log_ratios)
+    ratios = _safe_exp(log_ratios)
     clipped = np.clip(ratios, 1.0 - clip_eps, 1.0 + clip_eps)
     surr1 = ratios * adv_expanded
     surr2 = clipped * adv_expanded
@@ -304,18 +520,39 @@ def sequence_level_loss(
         Per-response rewards.
     mask : (batch, group, seq_len) array, optional
         Token mask for 3D inputs.
+    clip_eps : float
+        Clipping epsilon.
+    kl_coeff : float
+        KL penalty coefficient.
+    advantage_method : str
+        Advantage normalization method.
+    advantages : array, optional
+        Pre-computed advantages.
+    eps : float
+        Numerical stability constant.
+
+    Returns
+    -------
+    LossResult
+
+    Raises
+    ------
+    ValueError
+        If ``log_ratios`` is not 2D or 3D, or shapes are mismatched.
     """
-    log_ratios = np.asarray(log_ratios, dtype=np.float64)
-    rewards = np.asarray(rewards, dtype=np.float64)
+    log_ratios = _validate_array(log_ratios, "sequence_level_loss:log_ratios")
+    rewards = _validate_array(rewards, "sequence_level_loss:rewards")
 
     if log_ratios.ndim == 3:
+        if mask is not None:
+            mask = _validate_array(mask, "sequence_level_loss:mask")
+        _validate_3d_inputs(log_ratios, rewards, mask, "sequence_level_loss")
         if mask is None:
             mask = np.ones_like(log_ratios)
-        else:
-            mask = np.asarray(mask, dtype=np.float64)
         # Sum log-ratios over tokens to get sequence-level log-ratio
         seq_log_ratios = np.sum(log_ratios * mask, axis=-1)
     elif log_ratios.ndim == 2:
+        _validate_2d_inputs(log_ratios, rewards, "sequence_level_loss")
         seq_log_ratios = log_ratios
     else:
         raise ValueError(
@@ -326,7 +563,7 @@ def sequence_level_loss(
     if advantages is None:
         adv = compute_advantages(rewards, method=advantage_method, eps=eps).advantages
     else:
-        adv = np.asarray(advantages, dtype=np.float64)
+        adv = _validate_array(advantages, "sequence_level_loss:advantages")
 
     per_sample = _ppo_clip_objective(seq_log_ratios, adv, clip_eps, clip_eps)
 
@@ -388,32 +625,62 @@ def gspo_loss(
     Parameters
     ----------
     log_ratios : (batch, group) array
+        Log importance ratios.
     rewards : (batch, group) array
+        Per-response rewards.
     beta : float
         Temperature for the sigmoid. Higher β → sharper preference.
+    advantage_method : str
+        Not used directly by GSPO (included for API consistency).
+    advantages : array, optional
+        Not used directly by GSPO (included for API consistency).
+    eps : float
+        Numerical stability constant.
+
+    Returns
+    -------
+    LossResult
+        ``per_sample`` is broadcast to ``(batch, group)`` for shape
+        consistency (GSPO produces per-batch losses, not per-response).
+
+    Raises
+    ------
+    ValueError
+        If inputs have wrong shape.
     """
-    log_ratios = np.asarray(log_ratios, dtype=np.float64)
-    rewards = np.asarray(rewards, dtype=np.float64)
+    log_ratios = _validate_array(log_ratios, "gspo_loss:log_ratios")
+    rewards = _validate_array(rewards, "gspo_loss:rewards")
+    _validate_2d_inputs(log_ratios, rewards, "gspo_loss")
 
     batch, group = log_ratios.shape
+    pair_count = group * (group - 1)
 
-    total_loss = np.zeros((batch,), dtype=np.float64)
-    pair_count = 0
+    # Vectorized pairwise comparisons using broadcasting
+    # lr_i shape: (batch, group, 1), lr_j shape: (batch, 1, group)
+    lr_i = log_ratios[:, :, np.newaxis]  # (batch, group, 1)
+    lr_j = log_ratios[:, np.newaxis, :]  # (batch, 1, group)
+    r_i = rewards[:, :, np.newaxis]       # (batch, group, 1)
+    r_j = rewards[:, np.newaxis, :]       # (batch, 1, group)
 
-    # All pairwise comparisons within each group
-    for i in range(group):
-        for j in range(group):
-            if i == j:
-                continue
-            # Mask: i is preferred over j
-            preferred = (rewards[:, i] > rewards[:, j]).astype(np.float64)
-            diff = beta * (log_ratios[:, i] - log_ratios[:, j])
-            # Log-sigmoid = -log(1 + exp(-x))
-            log_sig = -np.logaddexp(0.0, -diff)
-            total_loss -= preferred * log_sig
-            pair_count += 1
+    # Preference mask: (batch, group, group) — i preferred over j
+    preferred = (r_i > r_j).astype(np.float64)
 
-    # Normalize by number of pairs
+    # Pairwise log-ratio differences scaled by beta
+    diff = beta * (lr_i - lr_j)  # (batch, group, group)
+
+    # Numerically stable log-sigmoid: log σ(x) = -log(1 + exp(-x))
+    # Clamp diff to prevent overflow in logaddexp
+    diff_clamped = np.clip(diff, -_LOG_RATIO_CLAMP * beta, _LOG_RATIO_CLAMP * beta)
+    log_sig = -np.logaddexp(0.0, -diff_clamped)  # (batch, group, group)
+
+    # Mask out self-pairs (diagonal)
+    diag_mask = 1.0 - np.eye(group)[np.newaxis, :, :]  # (1, group, group)
+
+    # Sum over all ordered pairs, weighted by preference
+    pairwise_loss = -preferred * log_sig * diag_mask  # (batch, group, group)
+    total_loss = np.sum(pairwise_loss, axis=(1, 2))  # (batch,)
+
+    # Normalize by number of ordered pairs
     if pair_count > 0:
         total_loss /= pair_count
 
@@ -478,14 +745,34 @@ def cispo_loss(
     Parameters
     ----------
     log_ratios : (batch, group) array
+        Log importance ratios.
     rewards : (batch, group) array
+        Per-response rewards.
     beta : float
         Contrastive temperature.
     margin : float
         Margin added to winner scores for harder contrastive learning.
+    advantage_method : str
+        Not used directly by CISPO (included for API consistency).
+    advantages : array, optional
+        Not used directly by CISPO (included for API consistency).
+    eps : float
+        Numerical stability constant.
+
+    Returns
+    -------
+    LossResult
+        ``per_sample`` is broadcast to ``(batch, group)`` for shape
+        consistency (CISPO produces per-batch losses, not per-response).
+
+    Raises
+    ------
+    ValueError
+        If inputs have wrong shape.
     """
-    log_ratios = np.asarray(log_ratios, dtype=np.float64)
-    rewards = np.asarray(rewards, dtype=np.float64)
+    log_ratios = _validate_array(log_ratios, "cispo_loss:log_ratios")
+    rewards = _validate_array(rewards, "cispo_loss:rewards")
+    _validate_2d_inputs(log_ratios, rewards, "cispo_loss")
 
     batch, group = log_ratios.shape
 
@@ -493,39 +780,45 @@ def cispo_loss(
     median_r = np.median(rewards, axis=-1, keepdims=True)
     is_winner = rewards >= median_r  # (batch, group) boolean
 
-    # Scaled scores
-    scores = beta * log_ratios  # (batch, group)
+    # Scaled scores with clamping for numerical stability
+    scores = np.clip(beta * log_ratios, -_LOG_RATIO_CLAMP * beta, _LOG_RATIO_CLAMP * beta)
 
-    # For each batch, compute contrastive loss
-    batch_losses = []
+    # Vectorized computation per batch element
+    # We still need per-batch logic due to variable winner/loser splits,
+    # but the inner loops are fully vectorized.
+    batch_losses = np.zeros(batch, dtype=np.float64)
     for b in range(batch):
-        winner_idx = np.where(is_winner[b])[0]
-        loser_idx = np.where(~is_winner[b])[0]
+        winner_mask = is_winner[b]
+        loser_mask = ~winner_mask
+        n_winners = int(np.sum(winner_mask))
+        n_losers = int(np.sum(loser_mask))
 
-        if len(winner_idx) == 0 or len(loser_idx) == 0:
+        if n_winners == 0 or n_losers == 0:
             # Degenerate case: all same reward → zero loss
-            batch_losses.append(0.0)
             continue
 
-        # Mean winner score + margin
-        winner_scores = scores[b, winner_idx] + margin
-        loser_scores = scores[b, loser_idx]
+        # Winner scores + margin: (n_winners,)
+        winner_scores = scores[b, winner_mask] + margin
+        # Loser scores: (n_losers,)
+        loser_scores = scores[b, loser_mask]
 
-        # InfoNCE: for each winner, contrast against all losers
-        losses_per_winner = []
-        for w_score in winner_scores:
-            # log-sum-exp of loser scores
-            all_scores = np.concatenate([[w_score], loser_scores])
-            log_denom = np.logaddexp.reduce(all_scores)
-            losses_per_winner.append(-(w_score - log_denom))
+        # InfoNCE for all winners at once via broadcasting
+        # winner_scores: (n_winners, 1), loser_scores: (1, n_losers)
+        # all_scores: (n_winners, 1 + n_losers) — each row is [w_score, loser_scores]
+        all_scores = np.concatenate(
+            [winner_scores[:, np.newaxis],
+             np.broadcast_to(loser_scores[np.newaxis, :], (n_winners, n_losers))],
+            axis=1,
+        )
+        # log-sum-exp over columns for each winner
+        log_denom = np.logaddexp.reduce(all_scores, axis=1)  # (n_winners,)
+        per_winner_loss = -(winner_scores - log_denom)
+        batch_losses[b] = float(np.mean(per_winner_loss))
 
-        batch_losses.append(float(np.mean(losses_per_winner)))
-
-    total_loss = np.array(batch_losses, dtype=np.float64)
-    per_sample = np.broadcast_to(total_loss[:, np.newaxis], (batch, group)).copy()
+    per_sample = np.broadcast_to(batch_losses[:, np.newaxis], (batch, group)).copy()
 
     return LossResult(
-        loss=float(np.mean(total_loss)),
+        loss=float(np.mean(batch_losses)),
         per_sample=per_sample,
         metadata={
             "beta": beta,
@@ -552,13 +845,14 @@ def _grpo_with_method(
     variant_name: str,
 ) -> LossResult:
     """Shared implementation for GRPO-style losses with different advantage methods."""
-    log_ratios = np.asarray(log_ratios, dtype=np.float64)
-    rewards = np.asarray(rewards, dtype=np.float64)
+    log_ratios = _validate_array(log_ratios, f"{variant_name}:log_ratios")
+    rewards = _validate_array(rewards, f"{variant_name}:rewards")
+    _validate_2d_inputs(log_ratios, rewards, variant_name)
 
     if advantages is None:
         adv = compute_advantages(rewards, method=advantage_method, eps=eps).advantages
     else:
-        adv = np.asarray(advantages, dtype=np.float64)
+        adv = _validate_array(advantages, f"{variant_name}:advantages")
 
     per_sample = _ppo_clip_objective(log_ratios, adv, clip_eps, clip_eps)
 
@@ -566,7 +860,7 @@ def _grpo_with_method(
         per_sample = per_sample + kl_coeff * _approx_kl(log_ratios)
 
     clipped_frac = float(
-        np.mean(np.abs(np.exp(log_ratios) - 1.0) > clip_eps)
+        np.mean(np.abs(_safe_exp(log_ratios) - 1.0) > clip_eps)
     )
 
     return LossResult(

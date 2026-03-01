@@ -157,7 +157,8 @@ The dashboard provides:
 - **Loss landscape** plots showing loss vs log-ratio for different advantage values
 - **Gradient comparison** showing numerical gradients across variants
 - **Advantage distributions** histograms for different normalization methods
-- **Parameter sweep** showing how loss varies with clipping epsilon
+- **Parameter sweeps** with tabs for clip ε, KL coefficient, and GSPO/CISPO β
+- **Token-level vs sequence-level** comparison with configurable sequence length and padding
 - **Raw data** expander for inspecting generated rewards, log-ratios, and advantages
 
 ## API Reference
@@ -228,6 +229,27 @@ for name, fn in LOSS_REGISTRY.items():
 | `rewards` | `(batch, group)` | Per-response reward values |
 | `mask` | `(batch, group, seq_len)` | Token mask (1=valid, 0=padding) |
 | `advantages` | `(batch, group)` | Pre-computed advantage values |
+
+## Security
+
+GRPO Loss Lab validates all inputs at the boundary of every public function:
+
+| Check | Where | Purpose |
+|---|---|---|
+| **Object-dtype rejection** | All loss / advantage functions | Prevents non-numeric payloads from reaching NumPy operations |
+| **NaN / Inf detection** | All loss / advantage functions | Ensures computation inputs are finite; reports counts in error message |
+| **Array size cap** | All loss / advantage / comparison functions | Limits total element count (default 10 M ≈ 80 MB at float64) to prevent memory exhaustion |
+| **Shape validation** | All loss functions | Rejects wrong-dimensionality or mismatched inputs |
+| **Group size ≥ 2** | All 2D loss functions | GRPO requires multiple responses per prompt |
+
+### Dashboard
+
+The Streamlit dashboard (`grpo_loss_lab/dashboard.py`) is designed to be safe by construction:
+
+- **No user-uploaded data** — all arrays are generated internally via `numpy.random.default_rng`.
+- **No `eval()` / `exec()` / `pickle`** — the entire codebase is audited and tested for these patterns (see `tests/test_security.py`).
+- **Bounded widgets** — every Streamlit control (sliders, selectboxes, number inputs) has fixed min/max bounds; there is no free-form text input that flows into computation.
+- **Safe display** — `st.write()` renders NumPy arrays as tables; no raw HTML injection is possible.
 
 ## Development
 

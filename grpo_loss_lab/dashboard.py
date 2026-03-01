@@ -2,6 +2,18 @@
 
 Launch with:  ``streamlit run grpo_loss_lab/dashboard.py``
 or:           ``grpo-dashboard``  (if installed via pip)
+
+Security notes
+--------------
+* The dashboard does **not** accept user-uploaded files, ``eval()``/``exec()``
+  expressions, or ``pickle``/deserialization of any kind.
+* All data is generated internally via ``numpy.random.default_rng`` with a
+  user-controlled seed (integer only, bounded by Streamlit widget ranges).
+* All interactive controls use bounded Streamlit widgets (sliders with fixed
+  min/max, selectboxes with pre-defined choices, number_input with integer
+  step) — there is no free-form text input that reaches computation paths.
+* The ``st.write()`` calls display numpy arrays and strings, which Streamlit
+  renders safely (no raw HTML injection).
 """
 
 from __future__ import annotations
@@ -38,6 +50,7 @@ def _run_dashboard() -> None:
     import numpy as np
     import matplotlib
     matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
 
     from grpo_loss_lab.advantages import AdvantageMethod, compute_advantages
     from grpo_loss_lab.comparison import compare_variants
@@ -80,7 +93,9 @@ def _run_dashboard() -> None:
         [m.value for m in AdvantageMethod],
     )
 
-    seed = st.sidebar.number_input("Random seed", value=42, step=1)
+    seed = st.sidebar.number_input(
+        "Random seed", value=42, step=1, min_value=0, max_value=2**31 - 1,
+    )
 
     st.sidebar.header("📋 Variants")
     all_2d_variants = [v for v in LOSS_REGISTRY if v not in ("token_level", "sequence_level")]
@@ -133,6 +148,7 @@ def _run_dashboard() -> None:
     with col1:
         fig, _ = plot_variant_comparison(comparison)
         st.pyplot(fig)
+        plt.close(fig)
 
     with col2:
         st.text(comparison.summary())
@@ -146,6 +162,7 @@ def _run_dashboard() -> None:
         clip_eps=clip_eps,
     )
     st.pyplot(fig)
+    plt.close(fig)
 
     # ---- Gradient comparison ----
     st.header("📐 Gradient Comparison")
@@ -156,24 +173,104 @@ def _run_dashboard() -> None:
         clip_eps=clip_eps,
     )
     st.pyplot(fig)
+    plt.close(fig)
 
     # ---- Advantage distributions ----
     st.header("📈 Advantage Distributions")
     fig, _ = plot_advantage_distributions(rewards)
     st.pyplot(fig)
+    plt.close(fig)
 
-    # ---- Parameter sweep ----
-    st.header("🔄 Parameter Sweep: Clip ε")
-    eps_values = np.linspace(0.05, 0.5, 15).tolist()
-    sweep_variants = [v for v in selected_variants if v not in ("gspo", "cispo")]
-    if sweep_variants:
-        fig, _ = plot_parameter_sweep(
-            log_ratios, rewards,
-            "clip_eps", eps_values,
-            variants=sweep_variants,
-            kl_coeff=kl_coeff,
+    # ---- Parameter sweeps ----
+    st.header("🔄 Parameter Sweeps")
+
+    sweep_tab1, sweep_tab2, sweep_tab3 = st.tabs([
+        "Clip ε", "KL Coefficient", "GSPO/CISPO β",
+    ])
+
+    with sweep_tab1:
+        eps_values = np.linspace(0.05, 0.5, 15).tolist()
+        sweep_variants = [v for v in selected_variants if v not in ("gspo", "cispo")]
+        if sweep_variants:
+            fig, _ = plot_parameter_sweep(
+                log_ratios, rewards,
+                "clip_eps", eps_values,
+                variants=sweep_variants,
+                kl_coeff=kl_coeff,
+            )
+            st.pyplot(fig)
+            plt.close(fig)
+        else:
+            st.info("No clipping-based variants selected.")
+
+    with sweep_tab2:
+        kl_values = np.linspace(0.0, 1.0, 15).tolist()
+        kl_sweep_variants = [v for v in selected_variants if v not in ("gspo", "cispo")]
+        if kl_sweep_variants:
+            fig, _ = plot_parameter_sweep(
+                log_ratios, rewards,
+                "kl_coeff", kl_values,
+                variants=kl_sweep_variants,
+                clip_eps=clip_eps,
+            )
+            st.pyplot(fig)
+            plt.close(fig)
+        else:
+            st.info("No KL-penalty variants selected.")
+
+    with sweep_tab3:
+        beta_values = np.linspace(0.1, 5.0, 15).tolist()
+        beta_sweep_variants = [v for v in selected_variants if v in ("gspo", "cispo")]
+        if beta_sweep_variants:
+            fig, _ = plot_parameter_sweep(
+                log_ratios, rewards,
+                "beta", beta_values,
+                variants=beta_sweep_variants,
+            )
+            st.pyplot(fig)
+            plt.close(fig)
+        else:
+            st.info("No GSPO/CISPO variants selected.")
+
+    # ---- Token-level comparison ----
+    st.header("🔤 Token-Level vs Sequence-Level")
+    st.markdown(
+        "Compare token-level and sequence-level variants using "
+        "synthetic 3D log-ratios."
+    )
+
+    seq_len = st.slider("Sequence length", 4, 64, 16)
+    log_ratios_3d = rng.normal(0, 0.1, (batch_size, group_size, seq_len))
+    # Partial masking: last 25% of tokens are padding
+    mask_3d = np.ones_like(log_ratios_3d)
+    pad_start = max(1, int(seq_len * 0.75))
+    mask_3d[:, :, pad_start:] = 0.0
+
+    from grpo_loss_lab.losses import token_level_loss, sequence_level_loss
+    tl_result = token_level_loss(
+        log_ratios_3d, rewards, mask=mask_3d,
+        clip_eps=clip_eps, kl_coeff=kl_coeff,
+        advantage_method=adv_method,
+    )
+    sl_result = sequence_level_loss(
+        log_ratios_3d, rewards, mask=mask_3d,
+        clip_eps=clip_eps, kl_coeff=kl_coeff,
+        advantage_method=adv_method,
+    )
+
+    col_tl, col_sl = st.columns(2)
+    with col_tl:
+        st.metric("Token-Level Loss", f"{tl_result.loss:.6f}")
+        st.caption(
+            f"Mean tokens/response: "
+            f"{tl_result.metadata['mean_tokens_per_response']:.1f}"
         )
-        st.pyplot(fig)
+    with col_sl:
+        st.metric("Sequence-Level Loss", f"{sl_result.loss:.6f}")
+        st.caption(
+            f"Mean seq log-ratio: "
+            f"{sl_result.metadata['mean_seq_log_ratio']:.4f}"
+        )
 
     # ---- Raw data ----
     with st.expander("🔍 Raw Data"):

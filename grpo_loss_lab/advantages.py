@@ -12,6 +12,9 @@ from typing import Optional
 
 import numpy as np
 
+# Maximum total elements allowed in a single array to prevent memory exhaustion.
+_MAX_ARRAY_ELEMENTS = 10_000_000
+
 
 class AdvantageMethod(str, enum.Enum):
     """Supported advantage normalization strategies."""
@@ -78,7 +81,36 @@ def compute_advantages(
         If rewards has fewer than 2 elements in the group dimension
         or method is unknown.
     """
-    rewards = np.asarray(rewards, dtype=np.float64)
+    # --- Input validation ---
+    if isinstance(rewards, np.ndarray) and rewards.dtype == object:
+        raise TypeError(
+            "rewards: object-dtype arrays are not supported. "
+            "Input must be a numeric array."
+        )
+    try:
+        rewards = np.asarray(rewards, dtype=np.float64)
+    except (ValueError, TypeError) as exc:
+        raise TypeError(
+            f"rewards: could not convert input to float64 array. "
+            f"Ensure the input is numeric. Original error: {exc}"
+        ) from exc
+
+    if rewards.size > _MAX_ARRAY_ELEMENTS:
+        raise ValueError(
+            f"rewards: array has {rewards.size:,} elements, "
+            f"exceeding the safety limit of {_MAX_ARRAY_ELEMENTS:,}. "
+            f"This limit prevents memory exhaustion from unbounded inputs."
+        )
+
+    if not np.all(np.isfinite(rewards)):
+        n_nan = int(np.sum(np.isnan(rewards)))
+        n_inf = int(np.sum(np.isinf(rewards)))
+        raise ValueError(
+            f"rewards: array contains non-finite values "
+            f"({n_nan} NaN, {n_inf} Inf). "
+            f"All inputs must be finite."
+        )
+
     method = AdvantageMethod(method)
 
     if rewards.shape[-1] < 2:

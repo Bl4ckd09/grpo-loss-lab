@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from grpo_loss_lab.losses import LOSS_REGISTRY, LossResult
+from grpo_loss_lab.losses import LOSS_REGISTRY, LossResult, _validate_array
 
 
 @dataclass
@@ -92,8 +92,8 @@ def compare_variants(
     -------
     ComparisonResult
     """
-    log_ratios = np.asarray(log_ratios, dtype=np.float64)
-    rewards = np.asarray(rewards, dtype=np.float64)
+    log_ratios = _validate_array(log_ratios, "compare_variants:log_ratios")
+    rewards = _validate_array(rewards, "compare_variants:rewards")
     extra_kwargs = extra_kwargs or {}
 
     is_3d = log_ratios.ndim == 3
