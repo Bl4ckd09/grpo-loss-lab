@@ -1259,3 +1259,40 @@ LOSS_REGISTRY: Dict[str, Callable[..., LossResult]] = {
     "dr_grpo": dr_grpo_loss,
     "rebel": rebel_loss,
 }
+
+# Short descriptions for each variant, used by list_variants().
+_VARIANT_DESCRIPTIONS: Dict[str, str] = {
+    "vanilla_grpo": "Standard GRPO with symmetric PPO clipping (DeepSeek-R1 style)",
+    "clip_higher": "Asymmetric clipping — wider upper bound for positive advantages",
+    "token_level": "Per-token importance ratios with sequence-level advantages (3D input)",
+    "sequence_level": "Aggregated log-ratios over the full sequence (2D or 3D input)",
+    "no_std": "Mean-subtracted advantages without std normalization",
+    "gspo": "Group-Sampled Preference Optimization — pairwise log-sigmoid loss",
+    "gmpo": "Group Median Policy Optimization — median baseline with MAD scaling",
+    "cispo": "Contrastive In-Sample Policy Optimization — InfoNCE-style contrastive loss",
+    "dapo": "Dynamic Adaptive Policy Optimization — clip-higher + no-std, no KL penalty",
+    "dr_grpo": "Dynamic Regularized GRPO — adaptive KL coefficient scaling",
+    "rebel": "Regret-based loss — squared difference (log_ratio - A/beta)^2",
+}
+
+
+def list_variants() -> Dict[str, str]:
+    """Return a mapping of variant names to human-readable descriptions.
+
+    This is a convenience function for discoverability — it tells new
+    users which loss variants are available and what each one does.
+
+    Returns
+    -------
+    dict
+        ``{variant_name: description}`` for every registered variant.
+
+    Examples
+    --------
+    >>> for name, desc in list_variants().items():
+    ...     print(f"{name}: {desc}")
+    """
+    return {
+        name: _VARIANT_DESCRIPTIONS.get(name, "(no description)")
+        for name in LOSS_REGISTRY
+    }

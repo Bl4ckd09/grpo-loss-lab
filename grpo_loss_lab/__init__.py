@@ -25,6 +25,7 @@ from grpo_loss_lab.losses import (
     rebel_loss,
     LossResult,
     LOSS_REGISTRY,
+    list_variants,
 )
 from grpo_loss_lab.comparison import (
     compare_variants,
@@ -54,7 +55,9 @@ from grpo_loss_lab.export import (
     save_loss_result_json,
     load_loss_result_json,
     comparison_to_csv,
+    load_comparison_csv,
     sweep_to_csv,
+    load_sweep_csv,
 )
 
 __version__ = "0.2.0"
@@ -78,6 +81,7 @@ __all__ = [
     "rebel_loss",
     "LossResult",
     "LOSS_REGISTRY",
+    "list_variants",
     # Comparison
     "compare_variants",
     "sweep_parameter",
@@ -104,5 +108,7 @@ __all__ = [
     "save_loss_result_json",
     "load_loss_result_json",
     "comparison_to_csv",
+    "load_comparison_csv",
     "sweep_to_csv",
+    "load_sweep_csv",
 ]

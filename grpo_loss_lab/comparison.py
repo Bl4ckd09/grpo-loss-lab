@@ -587,6 +587,12 @@ def sensitivity_analysis(
     SensitivityResult
         Contains per-variant, per-parameter sensitivities.
     """
+    if delta <= 0:
+        raise ValueError(
+            f"sensitivity_analysis: delta must be > 0, got {delta}. "
+            f"A positive perturbation size is required for finite differences."
+        )
+
     if params is None:
         params = {"clip_eps": 0.2, "kl_coeff": 0.0, "beta": 1.0}
 

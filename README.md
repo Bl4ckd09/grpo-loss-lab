@@ -4,7 +4,7 @@ Interactive Python library and web dashboard for implementing, visualizing, and 
 
 ## Overview
 
-GRPO Loss Lab provides a unified framework for studying the loss functions used in GRPO-style reinforcement learning from human feedback (RLHF). It implements 9 loss variants with consistent APIs, side-by-side comparison utilities, matplotlib visualizations, and an interactive Streamlit dashboard.
+GRPO Loss Lab provides a unified framework for studying the loss functions used in GRPO-style reinforcement learning from human feedback (RLHF). It implements 11 loss variants with consistent APIs, 6 advantage normalization methods, side-by-side comparison utilities, parameter sensitivity analysis, matplotlib visualizations, and an interactive Streamlit dashboard.
 
 ## Supported Loss Variants
 
@@ -19,6 +19,8 @@ GRPO Loss Lab provides a unified framework for studying the loss functions used 
 | **GSPO** | `gspo_loss` | Group-Sampled Preference Optimization — pairwise log-sigmoid loss |
 | **CISPO** | `cispo_loss` | Contrastive In-Sample Policy Optimization — InfoNCE-style contrastive loss |
 | **DAPO** | `dapo_loss` | Dynamic Adaptive Policy Optimization — clip-higher + no-std, no KL penalty |
+| **Dr. GRPO** | `dr_grpo_loss` | Dynamic Regularized GRPO — adaptive KL coefficient that scales with actual vs target KL |
+| **REBEL** | `rebel_loss` | Regret-based loss — squared difference `(log_ratio - A/β)²` for conservative updates |
 
 ## Installation
 
@@ -153,7 +155,9 @@ from grpo_loss_lab import (
     plot_parameter_sweep,
     plot_per_sample_heatmap,
     plot_grid_sweep,
+    plot_sensitivity,
     grid_sweep,
+    sensitivity_analysis,
 )
 
 # Loss as a function of log-ratio for fixed advantage values
@@ -185,6 +189,15 @@ fig, ax = plot_parameter_sweep(
 grid = grid_sweep(log_ratios, rewards, "clip_eps", [0.1, 0.2, 0.3],
                   "kl_coeff", [0.0, 0.05, 0.1])
 fig, axes = plot_grid_sweep(grid)
+```
+
+### Sensitivity analysis
+
+```python
+# Parameter sensitivity heatmap
+sens = sensitivity_analysis(log_ratios, rewards)
+fig, ax = plot_sensitivity(sens)
+print(sens.summary())
 ```
 
 ## Interactive Dashboard
@@ -250,6 +263,13 @@ cispo_loss(log_ratios, rewards, beta=1.0, margin=0.0)
 # Dynamic Adaptive (DAPO)
 dapo_loss(log_ratios, rewards, clip_eps_lo=0.2, clip_eps_hi=0.28,
           advantage_method="no_std")
+
+# Dynamic Regularized (Dr. GRPO)
+dr_grpo_loss(log_ratios, rewards, clip_eps=0.2, kl_coeff=0.1,
+             kl_target=0.01, kl_horizon=2.0, advantage_method="vanilla")
+
+# Regret-based (REBEL)
+rebel_loss(log_ratios, rewards, beta=1.0, advantage_method="vanilla")
 ```
 
 ### Advantage Methods
@@ -262,6 +282,7 @@ AdvantageMethod.NO_STD    # (r - mean)
 AdvantageMethod.RAW       # r (no baseline)
 AdvantageMethod.MEDIAN    # (r - median) / (MAD + eps)
 AdvantageMethod.RANK      # normalized ranks in [-1, 1]
+AdvantageMethod.RLOO      # leave-one-out baseline: (r - mean_others) / (std + eps)
 ```
 
 ### Loss Registry

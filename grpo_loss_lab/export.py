@@ -18,7 +18,7 @@ import io
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -262,6 +262,101 @@ def comparison_to_csv(
         return str(p)
 
     return csv_content
+
+
+def load_comparison_csv(
+    path: Union[str, Path],
+) -> Dict[str, Dict[str, Any]]:
+    """Load a comparison CSV (as written by :func:`comparison_to_csv`) back.
+
+    Returns a list of dictionaries, one per variant, with all columns
+    parsed.  Numeric-looking values are converted to floats.
+
+    Parameters
+    ----------
+    path : str or Path
+        Input file path.
+
+    Returns
+    -------
+    dict
+        ``{variant_name: {column: value, ...}}`` for each row.
+
+    Raises
+    ------
+    FileNotFoundError
+        If *path* does not exist.
+    ValueError
+        If the file has no ``variant`` column.
+    """
+    p = _validate_path(path, must_exist=True)
+    text = p.read_text(encoding="utf-8")
+    reader = csv.DictReader(io.StringIO(text))
+
+    if reader.fieldnames is None or "variant" not in reader.fieldnames:
+        raise ValueError(
+            f"CSV file does not contain a 'variant' column: {p}"
+        )
+
+    result: Dict[str, Dict[str, Any]] = {}
+    for row in reader:
+        name = row.pop("variant")
+        parsed: Dict[str, Any] = {}
+        for k, v in row.items():
+            try:
+                parsed[k] = float(v)
+            except (ValueError, TypeError):
+                parsed[k] = v
+        result[name] = parsed
+    return result
+
+
+def load_sweep_csv(
+    path: Union[str, Path],
+) -> Tuple[str, List[float], Dict[str, List[float]]]:
+    """Load a sweep CSV (as written by :func:`sweep_to_csv`) back.
+
+    Parameters
+    ----------
+    path : str or Path
+        Input file path.
+
+    Returns
+    -------
+    tuple of (param_name, param_values, sweep_data)
+        - ``param_name``: name of the swept parameter (first column header)
+        - ``param_values``: list of parameter values
+        - ``sweep_data``: ``{variant_name: [loss_values]}``
+
+    Raises
+    ------
+    FileNotFoundError
+        If *path* does not exist.
+    ValueError
+        If the CSV is empty or has no columns.
+    """
+    p = _validate_path(path, must_exist=True)
+    text = p.read_text(encoding="utf-8")
+    reader = csv.DictReader(io.StringIO(text))
+
+    if reader.fieldnames is None or len(reader.fieldnames) < 2:
+        raise ValueError(
+            f"CSV file must have at least 2 columns (param + variant): {p}"
+        )
+
+    param_name = reader.fieldnames[0]
+    variant_names = reader.fieldnames[1:]
+
+    param_values: List[float] = []
+    sweep_data: Dict[str, List[float]] = {v: [] for v in variant_names}
+
+    for row in reader:
+        param_values.append(float(row[param_name]))
+        for v in variant_names:
+            val = row[v]
+            sweep_data[v].append(float(val) if val else float("nan"))
+
+    return param_name, param_values, sweep_data
 
 
 def sweep_to_csv(
