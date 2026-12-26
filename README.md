@@ -24,15 +24,17 @@ GRPO Loss Lab provides a unified framework for studying the loss functions used 
 
 ## Installation
 
+Run these commands from the repository root.
+
 ```bash
 # Core library (numpy + matplotlib)
-pip install grpo-loss-lab
+python -m pip install .
 
 # With interactive dashboard
-pip install grpo-loss-lab[dashboard]
+python -m pip install ".[dashboard]"
 
 # Development install
-pip install -e ".[dev,dashboard]"
+python -m pip install -e ".[dev,dashboard]"
 ```
 
 **Requirements:** Python >= 3.9, NumPy >= 1.22, Matplotlib >= 3.5
@@ -343,4 +345,4 @@ pytest --cov=grpo_loss_lab --cov-report=term-missing
 
 ## License
 
-MIT
+[MIT](LICENSE)
