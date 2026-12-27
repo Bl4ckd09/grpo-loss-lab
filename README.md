@@ -332,7 +332,7 @@ The Streamlit dashboard (`grpo_loss_lab/dashboard.py`) is designed to be safe by
 
 ```bash
 # Clone and install in development mode
-git clone <repo-url>
+git clone https://github.com/Bl4ckd09/grpo-loss-lab
 cd grpo-loss-lab
 pip install -e ".[dev,dashboard]"
 
